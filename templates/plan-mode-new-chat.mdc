@@ -1,0 +1,25 @@
+---
+description: Plan mode outputs must be self-contained handoffs for a fresh chat session
+alwaysApply: true
+---
+
+# Plan Mode → New Chat Handoff
+
+When producing or refining a Plan (Plan mode, Cursor plan file, or implementation todos for a follow-up agent):
+
+1. **Assume zero chat history** — the next session has only the plan, repo, and rules/docs.
+2. **Self-contained goal** — state the outcome, constraints, and done criteria in the plan itself (`overview` + body).
+3. **Point to sources, don't rely on memory** — cite paths (`README.md`, architecture docs, specs, files) instead of "as we discussed".
+4. **Explicit first steps** — include what to read first (project README, architecture docs, relevant specs) and which skills to invoke.
+5. **No dangling references** — avoid "continue from above", "the approach we chose", or unstated decisions; write the decision into the plan.
+6. **Scope boundaries** — list in/out of scope and known risks so a new agent doesn't re-litigate or expand the work.
+7. **Todo content is executable alone** — each `todos[].content` must be understandable without prior messages; prefer concrete actions + file paths over vague verbs.
+
+## Bad vs good
+
+- ❌ "Implement the auth approach we agreed on"
+- ✅ "Implement JWT session auth per `docs/architecture.md` §Auth; touch `apps/api` only; out of scope: UI login redesign"
+
+## Rules
+
+- always split tasks into session sized actionables

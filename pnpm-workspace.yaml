@@ -1,0 +1,3 @@
+# Single-package repo (root only). pnpm 11+ reads install settings from this file.
+allowBuilds:
+  esbuild: true

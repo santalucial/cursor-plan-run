@@ -1,0 +1,51 @@
+{
+  "name": "cursor-plan-run",
+  "version": "0.1.0",
+  "description": "Unattended sequential execution of Cursor plans with finish notifications",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "plan-run": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "templates",
+    "skills",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22.13"
+  },
+  "packageManager": "pnpm@11.13.0",
+  "scripts": {
+    "build": "tsc",
+    "test": "tsx --test src/*.spec.ts",
+    "prepublishOnly": "pnpm test && pnpm build"
+  },
+  "dependencies": {
+    "@cursor/sdk": "^1.0.28",
+    "dotenv": "^17.4.2",
+    "yaml": "^2.9.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.0",
+    "tsx": "^4.22.4",
+    "typescript": "~5.9.2"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lucasantalucia/cursor-plan-run.git"
+  },
+  "bugs": {
+    "url": "https://github.com/lucasantalucia/cursor-plan-run/issues"
+  },
+  "homepage": "https://github.com/lucasantalucia/cursor-plan-run#readme",
+  "keywords": [
+    "cursor",
+    "cli",
+    "plan",
+    "agent",
+    "unattended"
+  ]
+}

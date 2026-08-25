@@ -1,0 +1,311 @@
+import { Agent, CursorAgentError } from '@cursor/sdk'
+import { commitTaskChanges } from './commit-task.js'
+import { ensureRipgrepPath } from './ensure-ripgrep.js'
+import { loadPlan, savePlan, setTodoStatus } from './parse-plan.js'
+import { loadModelCatalog, resolveModelPick } from './select-model.js'
+import type { CursorPlan, PlanTodo, RunPlanOptions } from './types.js'
+
+export type TaskRunResult = {
+  todo: PlanTodo
+  agentId?: string
+  runId?: string
+  selectedModel?: string
+  resolvedModel?: string
+  commitHash?: string
+  status: 'finished' | 'error' | 'cancelled' | 'skipped' | 'dry-run'
+  error?: string
+  resultText?: string
+}
+
+function selectTodos(plan: CursorPlan, options: RunPlanOptions): PlanTodo[] {
+  let todos = plan.todos.filter((todo) =>
+    options.includeStatuses.includes(todo.status),
+  )
+
+  if (options.fromId) {
+    const start = todos.findIndex((todo) => todo.id === options.fromId)
+    if (start === -1) {
+      throw new Error(
+        `No runnable todo with id "${options.fromId}" (check --from and status filters)`,
+      )
+    }
+    todos = todos.slice(start)
+  }
+
+  return todos
+}
+
+function logResumeState(plan: CursorPlan, runnable: PlanTodo[]): void {
+  const runnableIds = new Set(runnable.map((t) => t.id))
+  const skippedCompleted = plan.todos.filter(
+    (t) => t.status === 'completed' && !runnableIds.has(t.id),
+  )
+  const filteredOut = plan.todos.filter(
+    (t) => t.status !== 'completed' && !runnableIds.has(t.id),
+  )
+  if (skippedCompleted.length) {
+    console.log(
+      `resume: skipping ${skippedCompleted.length} completed todo(s): ${skippedCompleted
+        .map((t) => t.id)
+        .join(', ')}`,
+    )
+  }
+  if (filteredOut.length) {
+    console.log(
+      `resume: not in status filter: ${filteredOut
+        .map((t) => `${t.id}(${t.status})`)
+        .join(', ')}`,
+    )
+  }
+  const retrying = runnable.filter(
+    (t) => t.status === 'in-progress' || t.status === 'error',
+  )
+  if (retrying.length) {
+    console.log(
+      `resume: retrying ${retrying
+        .map((t) => `${t.id}(${t.status})`)
+        .join(', ')}`,
+    )
+  }
+}
+
+function buildPrompt(plan: CursorPlan, todo: PlanTodo): string {
+  const overview = plan.overview ? `\n\n## Plan overview\n${plan.overview}` : ''
+  const body = plan.body.trim()
+    ? `\n\n## Plan context\n${plan.body.trim()}`
+    : ''
+
+  return [
+    `You are executing one task from Cursor plan "${plan.name}".`,
+    `This is a fresh session dedicated only to this task. Complete it fully before stopping.`,
+    overview,
+    body,
+    `\n\n## Current task`,
+    `- id: ${todo.id}`,
+    `- content: ${todo.content}`,
+    '',
+    'Implement this task in the current workspace. Follow project conventions and existing docs.',
+    'Do not create git commits — the plan runner commits after this task finishes.',
+    'When done, briefly summarize what changed.',
+  ].join('\n')
+}
+
+function formatResolvedModel(
+  model: { id: string; params?: Array<{ id: string; value: string }> } | undefined,
+): string | undefined {
+  if (!model) return undefined
+  if (!model.params?.length) return model.id
+  return `${model.id}(${model.params.map((p) => `${p.id}=${p.value}`).join(',')})`
+}
+
+export async function runPlan(
+  options: RunPlanOptions,
+): Promise<TaskRunResult[]> {
+  const rgPath = ensureRipgrepPath()
+  if (rgPath) {
+    console.log(`ripgrep: ${rgPath}`)
+  } else if (!options.dryRun) {
+    console.warn(
+      'warning: CURSOR_RIPGREP_PATH unset and no bundled rg found — local agent search may fail',
+    )
+  }
+
+  let plan = loadPlan(options.planPath)
+  const todos = selectTodos(plan, options)
+
+  if (todos.length === 0) {
+    console.log('No matching todos to run (nothing to resume).')
+    logResumeState(plan, [])
+    return []
+  }
+
+  console.log(
+    `Plan: ${plan.name} (${todos.length} task${todos.length === 1 ? '' : 's'} to run)`,
+  )
+  console.log(`cwd: ${options.cwd}`)
+  console.log(
+    `model mode: ${options.model === 'auto-pick' ? 'auto-pick (per task)' : `fixed (${options.model})`}`,
+  )
+  console.log(
+    `commit after task: ${options.commitAfterTask ? 'yes' : 'no'}`,
+  )
+  logResumeState(plan, todos)
+  if (options.dryRun) console.log('dry-run: no agents will be started')
+
+  let catalog: Awaited<ReturnType<typeof loadModelCatalog>> = []
+  if (options.apiKey) {
+    try {
+      catalog = await loadModelCatalog(options.apiKey)
+      console.log(`model catalog: ${catalog.length} model(s) available`)
+    } catch (err) {
+      if (!options.dryRun && options.model === 'auto-pick') {
+        throw new Error(
+          `Failed to load model catalog for auto-pick: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        )
+      }
+      console.warn(
+        `warning: could not load model catalog (${
+          err instanceof Error ? err.message : String(err)
+        }); overrides still work`,
+      )
+    }
+  } else if (options.model === 'auto-pick') {
+    console.warn(
+      'warning: no CURSOR_API_KEY — auto-pick using empty catalog fallback',
+    )
+  }
+
+  const results: TaskRunResult[] = []
+
+  for (let i = 0; i < todos.length; i++) {
+    const todo = todos[i]!
+    const label = `[${i + 1}/${todos.length}] ${todo.id}`
+    console.log(`\n${label}: ${todo.content}`)
+
+    const pick = resolveModelPick({
+      overrideModel: options.model,
+      catalog,
+      todo,
+      plan,
+    })
+    console.log(
+      `${label}: selected model: ${pick.id}${
+        pick.displayName ? ` (${pick.displayName})` : ''
+      } — ${pick.reason}`,
+    )
+
+    if (options.dryRun) {
+      results.push({
+        todo,
+        selectedModel: pick.id,
+        status: 'dry-run',
+      })
+      continue
+    }
+
+    if (options.updatePlanFile) {
+      plan = setTodoStatus(plan, todo.id, 'in-progress')
+      savePlan(plan)
+    }
+
+    const prompt = buildPrompt(plan, todo)
+
+    try {
+      await using agent = await Agent.create({
+        apiKey: options.apiKey,
+        model: pick.selection,
+        local: { cwd: options.cwd },
+      })
+
+      const run = await agent.send(prompt)
+      console.log(`${label}: started agent ${agent.agentId} run ${run.id}`)
+      const result = await run.wait()
+      const ok = result.status === 'finished'
+      const resolvedModel = formatResolvedModel(result.model)
+
+      console.log(`${label}: ${result.status}`)
+      if (resolvedModel) {
+        console.log(`${label}: resolved model: ${resolvedModel}`)
+      } else {
+        console.log(`${label}: selected model: ${pick.id}`)
+      }
+
+      if (options.updatePlanFile) {
+        plan = setTodoStatus(plan, todo.id, ok ? 'completed' : 'error')
+        savePlan(plan)
+      }
+
+      let commitHash: string | undefined
+      if (ok && options.commitAfterTask) {
+        try {
+          const commit = await commitTaskChanges({
+            cwd: options.cwd,
+            planName: plan.name,
+            todo,
+          })
+          if (commit.committed) {
+            commitHash = commit.hash
+            console.log(`${label}: committed ${commit.hash}`)
+          } else {
+            console.log(
+              `${label}: commit skipped (${commit.skippedReason ?? 'unknown'})`,
+            )
+          }
+        } catch (commitErr) {
+          const message =
+            commitErr instanceof Error ? commitErr.message : String(commitErr)
+          console.error(`${label}: commit failed — ${message}`)
+          if (options.updatePlanFile) {
+            plan = setTodoStatus(plan, todo.id, 'error')
+            savePlan(plan)
+          }
+          results.push({
+            todo,
+            agentId: agent.agentId,
+            runId: result.id,
+            selectedModel: pick.id,
+            resolvedModel,
+            status: 'error',
+            resultText: result.result,
+            error: `task finished but commit failed: ${message}`,
+          })
+          if (!options.continueOnError) {
+            console.error(`Stopping after commit failure on ${todo.id}`)
+            break
+          }
+          continue
+        }
+      }
+
+      results.push({
+        todo,
+        agentId: agent.agentId,
+        runId: result.id,
+        selectedModel: pick.id,
+        resolvedModel,
+        commitHash,
+        status: result.status,
+        resultText: result.result,
+        error: ok
+          ? undefined
+          : (result.error?.message ?? `run status: ${result.status}`),
+      })
+
+      if (!ok && !options.continueOnError) {
+        console.error(`Stopping after failed task ${todo.id}`)
+        break
+      }
+    } catch (err) {
+      const message =
+        err instanceof CursorAgentError
+          ? `${err.message} (retryable=${String(err.isRetryable)})`
+          : err instanceof Error
+            ? err.message
+            : String(err)
+
+      console.error(`${label}: startup/run failed — ${message}`)
+      console.log(`${label}: selected model was: ${pick.id}`)
+
+      if (options.updatePlanFile) {
+        plan = setTodoStatus(plan, todo.id, 'error')
+        savePlan(plan)
+      }
+
+      results.push({
+        todo,
+        selectedModel: pick.id,
+        status: 'error',
+        error: message,
+      })
+
+      if (!options.continueOnError) {
+        console.error(`Stopping after failed task ${todo.id}`)
+        break
+      }
+    }
+  }
+
+  return results
+}
