@@ -1,10 +1,20 @@
 import { spawnSync } from 'node:child_process'
 import { platform } from 'node:os'
 
+/** Telegram Bot API sendMessage text limit. */
+export const TELEGRAM_MAX_MESSAGE_CHARS = 4096
+
 export type PlanFinishedNotice = {
   ok: boolean
   planLabel: string
+  /** Count line and optional notes / review / leftover excerpt. */
   summary: string
+  /**
+   * Optional compact Deferred/Issues/Suggestions (+ wrap-up counts) appended
+   * after the count line when present. Prefer folding into `summary`; this
+   * field is kept for callers that build parts separately.
+   */
+  notesExcerpt?: string
 }
 
 const SUCCESS_SOUND = '/System/Library/Sounds/Glass.aiff'
@@ -16,6 +26,35 @@ function appleScriptString(value: string): string {
     .replace(/\\/g, '\\\\')
     .replace(/"/g, '\\"')
     .replace(/[\r\n]+/g, ' ')
+}
+
+/**
+ * Build the full notify body: summary plus optional notes excerpt.
+ */
+export function composeNotifyBody(notice: PlanFinishedNotice): string {
+  const excerpt = notice.notesExcerpt?.trim()
+  if (!excerpt) {
+    return notice.summary
+  }
+  if (notice.summary.includes(excerpt)) {
+    return notice.summary
+  }
+  return `${notice.summary}\n${excerpt}`
+}
+
+/**
+ * Truncate text for Telegram's 4096-char sendMessage limit.
+ */
+export function truncateForTelegram(
+  text: string,
+  maxChars: number = TELEGRAM_MAX_MESSAGE_CHARS,
+): string {
+  if (text.length <= maxChars) {
+    return text
+  }
+  const marker = '\n…(truncated)'
+  const keep = Math.max(0, maxChars - marker.length)
+  return text.slice(0, keep) + marker
 }
 
 function env(name: string): string | undefined {
@@ -71,7 +110,7 @@ function notifyMac(notice: PlanFinishedNotice): void {
   }
   const title = appleScriptString('plan-run')
   const subtitle = appleScriptString(notice.planLabel)
-  const body = appleScriptString(notice.summary)
+  const body = appleScriptString(composeNotifyBody(notice))
   const script = `display notification "${body}" with title "${title}" subtitle "${subtitle}"`
   spawnSync('osascript', ['-e', script], {
     stdio: 'ignore',
@@ -122,7 +161,7 @@ async function notifyNtfy(notice: PlanFinishedNotice): Promise<void> {
     {
       method: 'POST',
       headers,
-      body: notice.summary,
+      body: composeNotifyBody(notice),
     },
     'ntfy',
   )
@@ -135,10 +174,11 @@ async function notifyTelegram(notice: PlanFinishedNotice): Promise<void> {
     return
   }
   const mark = notice.ok ? '✅' : '❌'
-  const text = [
-    `${mark} plan-run · ${notice.planLabel}`,
-    notice.summary,
-  ].join('\n')
+  const text = truncateForTelegram(
+    [`${mark} plan-run · ${notice.planLabel}`, composeNotifyBody(notice)].join(
+      '\n',
+    ),
+  )
   await post(
     `https://api.telegram.org/bot${token}/sendMessage`,
     {

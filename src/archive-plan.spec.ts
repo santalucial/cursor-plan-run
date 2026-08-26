@@ -93,13 +93,17 @@ describe('archivePlanIfComplete', () => {
       'completed',
       'completed',
     ])
+    const now = new Date(2026, 7, 26, 9, 0, 0)
 
-    const result = archivePlanIfComplete(source)
+    const result = archivePlanIfComplete(source, now)
 
     equal(result.status, 'moved')
     if (result.status !== 'moved') return
     equal(result.sourcePath, source)
-    equal(result.destPath, join(dir, 'archived', 'feature_abc123.plan.md'))
+    equal(
+      result.destPath,
+      join(dir, 'archived', '20260826-feature_abc123.plan.md'),
+    )
     equal(result.planName, 'Sample plan')
     ok(!existsSync(source))
     ok(existsSync(result.destPath))
@@ -158,7 +162,7 @@ describe('archivePlanIfComplete', () => {
     const dir = tempDir()
     const archivedDir = join(dir, 'archived')
     mkdirSync(archivedDir)
-    writeFileSync(join(archivedDir, 'dup.plan.md'), 'old\n', 'utf8')
+    writeFileSync(join(archivedDir, '20260824-dup.plan.md'), 'old\n', 'utf8')
     const source = writePlan(dir, 'dup.plan.md', ['completed'])
     const now = new Date(2026, 7, 24, 15, 16, 30)
 
@@ -166,17 +170,27 @@ describe('archivePlanIfComplete', () => {
 
     equal(result.status, 'moved')
     if (result.status !== 'moved') return
-    equal(result.destPath, join(archivedDir, 'dup-20260824-151630.plan.md'))
+    equal(
+      result.destPath,
+      join(archivedDir, '20260824-dup-151630.plan.md'),
+    )
     ok(existsSync(result.destPath))
-    equal(readFileSync(join(archivedDir, 'dup.plan.md'), 'utf8'), 'old\n')
+    equal(
+      readFileSync(join(archivedDir, '20260824-dup.plan.md'), 'utf8'),
+      'old\n',
+    )
     match(readFileSync(result.destPath, 'utf8'), /Sample plan/)
   })
 })
 
 describe('archivedPlanDest', () => {
-  it('targets sibling archived/ using the original filename', () => {
+  it('targets sibling archived/ with a yyyymmdd- prefix', () => {
     const dir = tempDir()
     const source = join(dir, 'x.plan.md')
-    equal(archivedPlanDest(source), join(dir, 'archived', 'x.plan.md'))
+    const now = new Date(2026, 7, 26, 9, 0, 0)
+    equal(
+      archivedPlanDest(source, now),
+      join(dir, 'archived', '20260826-x.plan.md'),
+    )
   })
 })

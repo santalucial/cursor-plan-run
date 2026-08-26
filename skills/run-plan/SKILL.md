@@ -42,6 +42,7 @@ plan-run path/to/feature.plan.md
 | `--model <id\|auto-pick>` | Fixed model or per-task auto-pick (default) |
 | `--no-commit` | Do not git-commit after each successful task |
 | `--no-notify` | Skip finish sound, banner, and phone relay |
+| `--no-review` | Skip wrap-up Bugbot review and fixer after all todos complete |
 | `--no-archive` | Keep the plan file in place after all todos complete |
 | `--from <todo-id>` | Start at this todo id (inclusive) |
 | `--status <list>` | Comma statuses to run (default: pending,in-progress,error) |
@@ -61,6 +62,7 @@ Resume by re-running the same command (completed todos are skipped).
 | `CURSOR_API_KEY` | **Required** for real runs (https://cursor.com/dashboard/api) |
 | `CURSOR_MODEL` | Optional fixed model; same as `--model` |
 | `PLAN_RUN_NOTIFY=0` | Same as `--no-notify` |
+| `PLAN_RUN_REVIEW=0` | Same as `--no-review` |
 | `PLAN_RUN_NTFY_TOPIC` | ntfy topic for phone push |
 | `PLAN_RUN_NTFY_SERVER` | ntfy server (default https://ntfy.sh) |
 | `PLAN_RUN_NTFY_TOKEN` | Optional ntfy access token |

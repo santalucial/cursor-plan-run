@@ -38,8 +38,17 @@ export type RunPlanOptions = {
   fromId?: string
   dryRun: boolean
   continueOnError: boolean
-  /** Update the plan file statuses as tasks run (enables resume). */
+  /**
+   * Update the plan file statuses as tasks run (enables resume).
+   * Also appends per-todo `## Plan run notes` before each task commit.
+   */
   updatePlanFile: boolean
   /** Create a git commit after each successful task. */
   commitAfterTask: boolean
+  /**
+   * After all todos complete, run wrap-up Bugbot review + one fixer pass when
+   * `### Issues to fix` is non-empty. Disable with `--no-review` or
+   * `PLAN_RUN_REVIEW=0`.
+   */
+  review: boolean
 }

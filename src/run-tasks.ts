@@ -3,7 +3,18 @@ import { commitTaskChanges } from './commit-task.js'
 import { ensureRipgrepPath } from './ensure-ripgrep.js'
 import { loadPlan, savePlan, setTodoStatus } from './parse-plan.js'
 import { loadModelCatalog, resolveModelPick } from './select-model.js'
+import {
+  appendTodoNotes,
+  formatResultTextForLog,
+  parseTaskNotes,
+  type TaskNotes,
+} from './task-notes.js'
 import type { CursorPlan, PlanTodo, RunPlanOptions } from './types.js'
+import { maybeRunWrapUpFix } from './wrap-up-fix.js'
+import {
+  captureStartSha,
+  maybeRunWrapUpReview,
+} from './wrap-up-review.js'
 
 export type TaskRunResult = {
   todo: PlanTodo
@@ -15,6 +26,8 @@ export type TaskRunResult = {
   status: 'finished' | 'error' | 'cancelled' | 'skipped' | 'dry-run'
   error?: string
   resultText?: string
+  /** Parsed `## Task notes` footer (or Done fallback) from resultText. */
+  notes?: TaskNotes
 }
 
 function selectTodos(plan: CursorPlan, options: RunPlanOptions): PlanTodo[] {
@@ -86,7 +99,19 @@ function buildPrompt(plan: CursorPlan, todo: PlanTodo): string {
     '',
     'Implement this task in the current workspace. Follow project conventions and existing docs.',
     'Do not create git commits — the plan runner commits after this task finishes.',
-    'When done, briefly summarize what changed.',
+    'When done, briefly summarize what changed, then end with this footer (exact headings):',
+    '',
+    '## Task notes',
+    '### Done',
+    '- …',
+    '### Deferred',
+    '- none',
+    '### Issues',
+    '- none',
+    '### Suggestions',
+    '- none',
+    '',
+    'If nothing to defer or report under a heading, write `none`. Do not git-commit.',
   ].join('\n')
 }
 
@@ -129,8 +154,23 @@ export async function runPlan(
   console.log(
     `commit after task: ${options.commitAfterTask ? 'yes' : 'no'}`,
   )
+  console.log(
+    `wrap-up review+fix: ${options.review ? 'yes (after all todos complete)' : 'no'}`,
+  )
   logResumeState(plan, todos)
   if (options.dryRun) console.log('dry-run: no agents will be started')
+
+  // Capture before any task agent so wrap-up can review startSha..HEAD.
+  const startSha = options.dryRun
+    ? undefined
+    : await captureStartSha(options.cwd)
+  if (startSha) {
+    console.log(`run start HEAD: ${startSha}`)
+  } else if (!options.dryRun) {
+    console.warn(
+      'warning: could not capture startSha (git rev-parse HEAD) — wrap-up review will be skipped',
+    )
+  }
 
   let catalog: Awaited<ReturnType<typeof loadModelCatalog>> = []
   if (options.apiKey) {
@@ -204,6 +244,7 @@ export async function runPlan(
       const result = await run.wait()
       const ok = result.status === 'finished'
       const resolvedModel = formatResolvedModel(result.model)
+      const notes = parseTaskNotes(result.result)
 
       console.log(`${label}: ${result.status}`)
       if (resolvedModel) {
@@ -211,9 +252,12 @@ export async function runPlan(
       } else {
         console.log(`${label}: selected model: ${pick.id}`)
       }
+      console.log(formatResultTextForLog(result.result))
 
       if (options.updatePlanFile) {
         plan = setTodoStatus(plan, todo.id, ok ? 'completed' : 'error')
+        // Notes ride in the per-task commit — persist before commitTaskChanges.
+        plan = appendTodoNotes(plan, todo.id, notes)
         savePlan(plan)
       }
 
@@ -249,6 +293,7 @@ export async function runPlan(
             resolvedModel,
             status: 'error',
             resultText: result.result,
+            notes,
             error: `task finished but commit failed: ${message}`,
           })
           if (!options.continueOnError) {
@@ -268,6 +313,7 @@ export async function runPlan(
         commitHash,
         status: result.status,
         resultText: result.result,
+        notes,
         error: ok
           ? undefined
           : (result.error?.message ?? `run status: ${result.status}`),
@@ -306,6 +352,19 @@ export async function runPlan(
       }
     }
   }
+
+  // Wrap-up Bugbot review + one fixer pass before archive (caller archives).
+  // Review/fixer errors must not throw — archive still proceeds.
+  const reviewResult = await maybeRunWrapUpReview({
+    runOptions: options,
+    startSha,
+    catalog,
+  })
+  await maybeRunWrapUpFix({
+    runOptions: options,
+    reviewResult,
+    catalog,
+  })
 
   return results
 }

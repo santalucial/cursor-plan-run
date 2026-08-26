@@ -25,9 +25,10 @@ Running a complex, multi-step Cursor plan interactively inside a single chat win
 1. You write a `*.plan.md` in Plan mode where each todo is **session-sized**.
 2. Start `plan-run` and walk away.
 3. Each todo runs in a **fresh local `@cursor/sdk` agent session** with zero prior chat history contamination.
-4. Each successful step is automatically git-committed.
-5. When the run completes (or if a task fails), you receive a **desktop notification & chime** plus an optional **phone push notification** (via [ntfy](https://ntfy.sh) or Telegram).
-6. If interrupted or failed, simply re-run the exact same command to **resume** from where it left off.
+4. Each successful step is automatically git-committed. The agent's final text is printed and appended under `## Plan run notes` on the plan file.
+5. After **all todos complete**, a wrap-up Bugbot review writes `## Plan run review`; if it lists addressable issues, one fixer session implements them and writes `## Plan run fixes`.
+6. When the run completes (or if a task fails), you receive a **desktop notification & chime** plus an optional **phone push notification** (via [ntfy](https://ntfy.sh) or Telegram). The ping may include Deferred/Issues leftovers.
+7. If interrupted or failed, simply re-run the exact same command to **resume** from where it left off.
 
 ```mermaid
 flowchart LR
@@ -105,6 +106,9 @@ plan-run .cursor/plans/feature.plan.md --from implement-auth
 # Pin a specific model instead of auto-picking
 plan-run .cursor/plans/feature.plan.md --model composer-2.5
 
+# Skip wrap-up Bugbot review (+ fixer) after all todos complete
+plan-run .cursor/plans/feature.plan.md --no-review
+
 # Test your finish notification (desktop sound + phone alert)
 plan-run --notify-test
 ```
@@ -114,13 +118,16 @@ plan-run --notify-test
 ## Runner Behavior & Defaults
 
 - **Auto-Picked Models**: Unless overridden with `--model`, each task dynamically selects the optimal model from your available catalog (`Cursor.models.list()`) based on task complexity.
-- **Per-Task Commits**: After each successful task, creates a git commit: `plan(<plan-name>): <task-id> - <task-content>`. (Disable with `--no-commit`).
+- **Per-Task Commits**: After each successful task, creates a git commit: `plan(<plan-name>): <task-content>`. (Disable with `--no-commit`).
+- **Per-Task Notes**: After `wait()`, prints the agent's final text and appends/replaces `### {todoId}` under `## Plan run notes` (8KB cap) before the per-task commit. Resume replaces that todo's subsection instead of duplicating it.
 - **Resuming & Retries**: Reads status directly from the plan frontmatter. Skips `completed` todos, and executes `pending`, `in-progress`, and `error` tasks.
-- **Automatic Archiving**: When all todos are completed, moves the plan file to a sibling `archived/` folder (e.g. `.cursor/plans/my-plan.plan.md` → `.cursor/plans/archived/my-plan.plan.md`) and commits the archive move. (Disable with `--no-archive`).
+- **Wrap-up review**: After all todos complete (and before archive), one extra local agent compares this run's commits (`startSha..HEAD`) to the plan and runs Cursor `/review` Bugbot with `Diff: natural language` (needed when committing on `main`, where branch-vs-main is empty). Appends `## Plan run review` (including `### Issues to fix`). Does not edit source. Disable with `--no-review` or `PLAN_RUN_REVIEW=0` (also skips the fixer). Review-agent failures are logged and do not block archive.
+- **Wrap-up fixer**: When `## Plan run review` lists addressable items under `### Issues to fix`, a **second** fresh local agent implements those only (one pass, no second Bugbot). Appends `## Plan run fixes` (`### Fixed` / `### Leftover`). Commits as `plan(<name>): address wrap-up review issues` when commits are enabled (or `plan(<name>): record run review` if the fixer was skipped and only review notes remain). Fixer failures still archive; leftovers stay on the plan.
+- **Automatic Archiving**: When all todos are completed, moves the plan file to a sibling `archived/` folder with a local `yyyymmdd-` prefix (e.g. `.cursor/plans/foo.plan.md` → `.cursor/plans/archived/20260826-foo.plan.md`) and commits the archive move. If that dated filename already exists, a time suffix is appended (`20260826-foo-151630.plan.md`). Disable with `--no-archive`.
 - **Ripgrep Auto-Configuration**: Automatically resolves and seeds `CURSOR_RIPGREP_PATH` from `@cursor/sdk` platform binaries or local Cursor installations to prevent search failures.
 - **Finish Alerts & Phone Relay**:
   - **macOS**: Notification Center banner + sound (Glass on success, Basso on failure).
-  - **Phone push**: Relay alerts to iOS/Android using **ntfy** or **Telegram**. Dry runs and empty resumes stay silent.
+  - **Phone push**: Relay alerts to iOS/Android using **ntfy** or **Telegram**. Dry runs and empty resumes stay silent. The finish summary / phone ping may include a compact Deferred/Issues/Suggestions excerpt plus review finding and leftover-unfixed counts when present.
 
 ---
 
@@ -172,6 +179,7 @@ plan-run --notify-test
 | `--no-archive` | Keep plan file in place after all todos complete | `false` |
 | `--no-update-plan` | Do not update status in the `.plan.md` file | `false` |
 | `--no-notify` | Skip desktop chime, banner, and phone relay | `false` |
+| `--no-review` | Skip wrap-up Bugbot review and fixer after all todos complete | `false` |
 | `--continue-on-error` | Keep running remaining tasks if a task fails | `false` |
 | `--notify-test` | Send a test desktop + phone alert and exit | `false` |
 | `--init` | Install session-sized plan rule and agent skill | `false` |
@@ -188,6 +196,7 @@ plan-run --notify-test
 | `CURSOR_MODEL` | Default model override (same as `--model`) |
 | `CURSOR_RIPGREP_PATH` | Absolute path to `rg` binary (auto-detected if unset) |
 | `PLAN_RUN_NOTIFY` | Set to `0` to disable notifications (same as `--no-notify`) |
+| `PLAN_RUN_REVIEW` | Set to `0` to skip wrap-up Bugbot review and fixer (same as `--no-review`) |
 | `PLAN_RUN_NTFY_TOPIC` | ntfy topic for phone push notifications |
 | `PLAN_RUN_NTFY_SERVER` | ntfy server URL (default: `https://ntfy.sh`) |
 | `PLAN_RUN_NTFY_TOKEN` | Optional auth token for private ntfy topics |

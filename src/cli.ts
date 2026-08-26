@@ -11,7 +11,8 @@
  *
  * Defaults: auto-pick model per task, commit after each success, resume by
  * skipping completed todos (re-runs pending / in-progress / error). When every
- * todo is completed, move the plan file to a sibling archived/ folder.
+ * todo is completed, run wrap-up Bugbot review + optional fixer (unless --no-review), then move
+ * the plan file to a sibling archived/ folder as yyyymmdd-<name>.plan.md.
  *
  * Auth: CURSOR_API_KEY (or key from Cursor.auth / .env).
  * Docs: https://cursor.com/docs/sdk/typescript
@@ -33,7 +34,12 @@ import {
   notifyPlanFinished,
 } from './notify.js'
 import { loadPlan } from './parse-plan.js'
-import { runPlan } from './run-tasks.js'
+import { runPlan, type TaskRunResult } from './run-tasks.js'
+import {
+  buildFinishNotesExcerpt,
+  extractWrapUpCounts,
+  parseTaskNotes,
+} from './task-notes.js'
 import type { PlanTodoStatus, RunPlanOptions } from './types.js'
 
 type CliArgs = {
@@ -49,6 +55,7 @@ type CliArgs = {
   archive: boolean
   notify: boolean
   notifyTest: boolean
+  review: boolean
   init: boolean
   force: boolean
   help: boolean
@@ -68,7 +75,8 @@ function printHelp(): void {
 Run each matching todo from a Cursor *.plan.md file in a new local agent session,
 waiting for completion before starting the next. Re-run the same command to resume
 (completed todos are skipped; in-progress/error are retried). When every todo is
-completed, the plan file is moved to a sibling archived/ folder.
+completed, wrap-up Bugbot review + optional fixer run (unless --no-review), then
+the plan file is moved to a sibling archived/ folder as yyyymmdd-<name>.plan.md.
 
 Options:
   --cwd <path>              Workspace root for the local agent (default: process.cwd())
@@ -81,6 +89,7 @@ Options:
   --no-commit               Do not git-commit after each successful task
   --no-archive              Keep the plan file in place after all todos complete
   --no-notify               Skip finish sound, banner, and phone relay
+  --no-review               Skip wrap-up Bugbot review and fixer after all todos complete
   --notify-test             Send a test desktop + phone alert and exit
   --init                    Install session-sized plan rule + run-plan skill into cwd
   --force                   With --init, overwrite existing rule/skill files
@@ -91,6 +100,7 @@ Env:
   CURSOR_MODEL              Optional fixed model; same as --model
   CURSOR_RIPGREP_PATH       Optional absolute path to rg (auto-detected if unset)
   PLAN_RUN_NOTIFY=0         Same as --no-notify
+  PLAN_RUN_REVIEW=0         Same as --no-review
   PLAN_RUN_NTFY_TOPIC       ntfy topic (install the ntfy app, subscribe to this)
   PLAN_RUN_NTFY_SERVER      ntfy server (default https://ntfy.sh)
   PLAN_RUN_NTFY_TOKEN       Optional ntfy access token
@@ -111,6 +121,7 @@ function parseArgs(argv: string[]): CliArgs {
     archive: true,
     notify: process.env['PLAN_RUN_NOTIFY'] !== '0',
     notifyTest: false,
+    review: process.env['PLAN_RUN_REVIEW'] !== '0',
     init: false,
     force: false,
     help: false,
@@ -146,6 +157,10 @@ function parseArgs(argv: string[]): CliArgs {
     }
     if (arg === '--no-notify') {
       args.notify = false
+      continue
+    }
+    if (arg === '--no-review') {
+      args.review = false
       continue
     }
     if (arg === '--notify-test') {
@@ -271,6 +286,7 @@ async function main(): Promise<number> {
     continueOnError: cli.continueOnError,
     updatePlanFile: cli.updatePlanFile,
     commitAfterTask: cli.commitAfterTask,
+    review: cli.review,
   }
 
   // Must run before any Agent.create — SDK ignore scans need an absolute rg path.
@@ -286,9 +302,18 @@ async function main(): Promise<number> {
     const commits = results.filter((r) => r.commitHash).length
     let summary = `Done: ${finished} finished, ${failed} failed, ${dry} dry-run, ${commits} commit(s), ${results.length} total`
 
+    // Excerpt before archive so we still read the live plan (wrap-up sections
+    // land before archive; leftover counts come from ## Plan run fixes).
+    const notesExcerpt = buildRunNotesExcerpt(results, options.planPath)
+    if (notesExcerpt) {
+      summary = `${summary}\n${notesExcerpt}`
+    }
+
     const archiveNote = await applyArchive(cli, options.planPath)
     if (archiveNote) {
-      summary = `${summary}; ${archiveNote}`
+      // Keep count line + excerpt readable; put archive note on the count line.
+      const [countLine, ...rest] = summary.split('\n')
+      summary = [`${countLine}; ${archiveNote}`, ...rest].join('\n')
     }
 
     console.log('\n---')
@@ -309,6 +334,7 @@ async function main(): Promise<number> {
         ok: failed === 0,
         planLabel,
         summary,
+        notesExcerpt,
       })
     }
     return failed > 0 ? 2 : 0
@@ -324,6 +350,33 @@ async function main(): Promise<number> {
     }
     return 1
   }
+}
+
+/**
+ * Compact non-`none` Deferred/Issues/Suggestions from this run, plus wrap-up
+ * review finding / leftover counts when those plan sections exist.
+ */
+function buildRunNotesExcerpt(
+  results: TaskRunResult[],
+  planPath: string,
+): string | undefined {
+  const todoNotes = results
+    .filter((r) => r.status !== 'dry-run')
+    .map((r) => ({
+      todoId: r.todo.id,
+      notes: r.notes ?? parseTaskNotes(r.resultText),
+    }))
+
+  let extras = {}
+  if (existsSync(planPath)) {
+    try {
+      extras = extractWrapUpCounts(loadPlan(planPath).body)
+    } catch {
+      // Plan may be unreadable — excerpt still covers task notes.
+    }
+  }
+
+  return buildFinishNotesExcerpt(todoNotes, extras)
 }
 
 /**

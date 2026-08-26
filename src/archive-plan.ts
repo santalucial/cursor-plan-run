@@ -42,6 +42,16 @@ export function isAlreadyArchived(planPath: string): boolean {
   return basename(dirname(planPath)) === ARCHIVED_DIR_NAME
 }
 
+const pad2 = (n: number) => String(n).padStart(2, '0')
+
+export function formatPlanArchiveDatePrefix(now: Date = new Date()): string {
+  return `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}`
+}
+
+function formatTimeSuffix(now: Date): string {
+  return `${pad2(now.getHours())}${pad2(now.getMinutes())}${pad2(now.getSeconds())}`
+}
+
 export function archivedPlanDest(
   planPath: string,
   now: Date = new Date(),
@@ -49,26 +59,19 @@ export function archivedPlanDest(
   const dir = dirname(planPath)
   const file = basename(planPath)
   const destDir = join(dir, ARCHIVED_DIR_NAME)
-  const preferred = join(destDir, file)
+  const datePrefix = formatPlanArchiveDatePrefix(now)
+  const preferred = join(destDir, `${datePrefix}-${file}`)
   if (!existsSync(preferred)) return preferred
 
   const stem = file.replace(/\.plan\.md$/i, '') || file
-  const stamp = formatStamp(now)
-  return join(destDir, `${stem}-${stamp}.plan.md`)
-}
-
-function formatStamp(now: Date): string {
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return (
-    `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-` +
-    `${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
-  )
+  return join(destDir, `${datePrefix}-${stem}-${formatTimeSuffix(now)}.plan.md`)
 }
 
 /**
  * When every todo is `completed`, move the plan into a sibling `archived/`
- * folder (e.g. `.cursor/plans/foo.plan.md` → `.cursor/plans/archived/foo.plan.md`).
- * No-op if the plan is incomplete, already archived, or has no todos.
+ * folder with a local `yyyymmdd-` prefix (e.g. `.cursor/plans/foo.plan.md` →
+ * `.cursor/plans/archived/20260826-foo.plan.md`). No-op if the plan is
+ * incomplete, already archived, or has no todos.
  */
 export function archivePlanIfComplete(
   planPath: string,
@@ -150,7 +153,7 @@ export async function commitPlanArchive(options: {
   const message = [
     `plan(${planName}): archive completed plan`,
     '',
-    'Moved to archived/ after all todos completed.',
+    'Moved to archived/ as yyyymmdd-<name>.plan.md after all todos completed.',
     'Created by plan-run.',
   ].join('\n')
 
