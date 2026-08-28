@@ -1,6 +1,6 @@
 {
   "name": "cursor-plan-run",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Unattended sequential execution of Cursor plans with finish notifications",
   "license": "MIT",
   "type": "module",
