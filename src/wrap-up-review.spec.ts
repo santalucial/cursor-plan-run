@@ -123,6 +123,7 @@ describe('buildWrapUpReviewPrompt', () => {
     match(prompt, /aaa\.\.bbb/)
     match(prompt, /file\.ts \(modified\)/)
     match(prompt, /### Issues to fix/)
+    match(prompt, /Workspace integrity/)
   })
 })
 

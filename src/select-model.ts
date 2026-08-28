@@ -66,6 +66,14 @@ function formatSelection(selection: ModelSelection): string {
   return `${selection.id}(${params})`
 }
 
+/** Human-readable model id (with params) for logs. */
+export function formatModelSelection(
+  model: ModelSelection | undefined | null,
+): string | undefined {
+  if (!model?.id) return undefined
+  return formatSelection(model)
+}
+
 /**
  * Pick the best available model for a todo from the account catalog.
  * Prefer closest strength match for the task complexity; break ties toward

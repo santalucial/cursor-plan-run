@@ -15,7 +15,12 @@ import {
   formatResultTextForLog,
   truncateNotes,
 } from './task-notes.js'
+import { waitForRunResult } from './wait-run.js'
 import type { CursorPlan, PlanTodo, RunPlanOptions } from './types.js'
+import {
+  planRunLocalOptions,
+  WORKSPACE_INTEGRITY_PROMPT,
+} from './workspace-integrity.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -33,6 +38,7 @@ export type WrapUpReviewResult = {
   endSha?: string
   agentId?: string
   selectedModel?: string
+  resolvedModel?: string
   wroteSection: boolean
   error?: string
   skippedReason?: string
@@ -198,6 +204,8 @@ export function buildWrapUpReviewPrompt(options: {
   return [
     'You are the wrap-up reviewer for an unattended `plan-run` session.',
     'This is a fresh session. Review only — do **not** fix findings, do **not** edit source, do **not** git commit.',
+    '',
+    WORKSPACE_INTEGRITY_PROMPT,
     '',
     '## Goals',
     '1. Compare this run\'s commits to the plan (outcome, todos, `## Plan run notes`).',
@@ -379,14 +387,17 @@ export async function runWrapUpReview(options: {
     await using agent = await Agent.create({
       apiKey,
       model: pick.selection,
-      local: { cwd },
+      local: planRunLocalOptions(cwd),
     })
 
     const run = await agent.send(prompt)
     console.log(
       `wrap-up review: started agent ${agent.agentId} run ${run.id}`,
     )
-    const result = await run.wait()
+    const { result, resolvedModel } = await waitForRunResult(
+      run,
+      'wrap-up review',
+    )
     const ok = result.status === 'finished'
 
     console.log(`wrap-up review: ${result.status}`)
@@ -420,6 +431,7 @@ export async function runWrapUpReview(options: {
         endSha,
         agentId: agent.agentId,
         selectedModel: pick.id,
+        resolvedModel,
         wroteSection,
         error: result.error?.message ?? `run status: ${result.status}`,
       }
@@ -431,6 +443,7 @@ export async function runWrapUpReview(options: {
       endSha,
       agentId: agent.agentId,
       selectedModel: pick.id,
+      resolvedModel,
       wroteSection,
     }
   } catch (err) {

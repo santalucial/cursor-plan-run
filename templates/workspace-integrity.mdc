@@ -1,0 +1,16 @@
+---
+description: Never delete or replace this repository (rm -rf, re-clone, wipe .git)
+alwaysApply: true
+---
+
+# Workspace integrity
+
+This repo already exists. **Never** delete, move, re-init, re-clone, or replace it.
+
+## Never
+
+- `rm -rf` the workspace root, `.git`, or top-level source directories (`src`, `apps`, `libs`, `packages`, `tools`)
+- `git clone` / `gh repo clone` into this directory or over this folder name
+- "Recover" from a wrong path by wiping the tree — stop and report instead
+
+A Cursor hook (`.cursor/hooks/protect-workspace.py`) denies those shell/Delete calls. Do not try to bypass it.

@@ -46,6 +46,12 @@ export type RunPlanOptions = {
   /** Create a git commit after each successful task. */
   commitAfterTask: boolean
   /**
+   * `git push` after every successful plan-run commit (task, wrap-up, archive).
+   * Ignored when `commitAfterTask` is false. Disable with `--no-push` or
+   * `PLAN_RUN_PUSH=0`.
+   */
+  pushAfterCommit: boolean
+  /**
    * After all todos complete, run wrap-up Bugbot review + one fixer pass when
    * `### Issues to fix` is non-empty. Disable with `--no-review` or
    * `PLAN_RUN_REVIEW=0`.

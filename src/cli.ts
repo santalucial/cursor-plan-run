@@ -9,10 +9,11 @@
  *   plan-run ./feature.plan.md --from create-plan-skill
  *   plan-run ./feature.plan.md --model composer-2.5
  *
- * Defaults: auto-pick model per task, commit after each success, resume by
- * skipping completed todos (re-runs pending / in-progress / error). When every
- * todo is completed, run wrap-up Bugbot review + optional fixer (unless --no-review), then move
- * the plan file to a sibling archived/ folder as yyyymmdd-<name>.plan.md.
+ * Defaults: auto-pick model per task, commit after each success and push that
+ * commit, resume by skipping completed todos (re-runs pending / in-progress /
+ * error). When every todo is completed, run wrap-up Bugbot review + optional
+ * fixer (unless --no-review), then move the plan file to a sibling archived/
+ * folder as yyyymmdd-<name>.plan.md.
  *
  * Auth: CURSOR_API_KEY (or key from Cursor.auth / .env).
  * Docs: https://cursor.com/docs/sdk/typescript
@@ -27,6 +28,11 @@ import {
   isAlreadyArchived,
   isPlanComplete,
 } from './archive-plan.js'
+import {
+  formatPushLog,
+  isPushFailure,
+  pushHead,
+} from './commit-task.js'
 import { ensureRipgrepPath } from './ensure-ripgrep.js'
 import { initPlanRun } from './init.js'
 import {
@@ -52,6 +58,7 @@ type CliArgs = {
   continueOnError: boolean
   updatePlanFile: boolean
   commitAfterTask: boolean
+  pushAfterCommit: boolean
   archive: boolean
   notify: boolean
   notifyTest: boolean
@@ -87,12 +94,14 @@ Options:
   --continue-on-error       Keep going after a failed task
   --no-update-plan          Do not write status back (disables resume via plan file)
   --no-commit               Do not git-commit after each successful task
+  --no-push                 Do not git-push after each commit (commits still happen)
   --no-archive              Keep the plan file in place after all todos complete
   --no-notify               Skip finish sound, banner, and phone relay
   --no-review               Skip wrap-up Bugbot review and fixer after all todos complete
   --notify-test             Send a test desktop + phone alert and exit
-  --init                    Install session-sized plan rule + run-plan skill into cwd
-  --force                   With --init, overwrite existing rule/skill files
+  --init                    Install session-sized plan rule, workspace-integrity
+                            rule + hooks, and run-plan skill into cwd
+  --force                   With --init, overwrite existing rule/skill/hook files
   -h, --help                Show this help
 
 Env:
@@ -101,6 +110,7 @@ Env:
   CURSOR_RIPGREP_PATH       Optional absolute path to rg (auto-detected if unset)
   PLAN_RUN_NOTIFY=0         Same as --no-notify
   PLAN_RUN_REVIEW=0         Same as --no-review
+  PLAN_RUN_PUSH=0           Same as --no-push
   PLAN_RUN_NTFY_TOPIC       ntfy topic (install the ntfy app, subscribe to this)
   PLAN_RUN_NTFY_SERVER      ntfy server (default https://ntfy.sh)
   PLAN_RUN_NTFY_TOKEN       Optional ntfy access token
@@ -118,6 +128,7 @@ function parseArgs(argv: string[]): CliArgs {
     continueOnError: false,
     updatePlanFile: true,
     commitAfterTask: true,
+    pushAfterCommit: process.env['PLAN_RUN_PUSH'] !== '0',
     archive: true,
     notify: process.env['PLAN_RUN_NOTIFY'] !== '0',
     notifyTest: false,
@@ -149,6 +160,10 @@ function parseArgs(argv: string[]): CliArgs {
     }
     if (arg === '--no-commit') {
       args.commitAfterTask = false
+      continue
+    }
+    if (arg === '--no-push') {
+      args.pushAfterCommit = false
       continue
     }
     if (arg === '--no-archive') {
@@ -240,6 +255,10 @@ async function main(): Promise<number> {
       const result = initPlanRun({ cwd: cli.cwd, force: cli.force })
       for (const [label, status, path] of [
         ['rule', result.rule, result.rulePath],
+        ['integrity rule', result.integrityRule, result.integrityRulePath],
+        ['hook script', result.hookScript, result.hookScriptPath],
+        ['hook policy', result.hookPy, result.hookPyPath],
+        ['hooks.json', result.hooksJson, result.hooksJsonPath],
         ['skill', result.skill, result.skillPath],
       ] as const) {
         if (status === 'written') {
@@ -286,6 +305,7 @@ async function main(): Promise<number> {
     continueOnError: cli.continueOnError,
     updatePlanFile: cli.updatePlanFile,
     commitAfterTask: cli.commitAfterTask,
+    pushAfterCommit: cli.commitAfterTask && cli.pushAfterCommit,
     review: cli.review,
   }
 
@@ -414,6 +434,14 @@ async function applyArchive(
       })
       if (commit.committed) {
         console.log(`archived: committed ${commit.hash}`)
+        if (cli.pushAfterCommit) {
+          const push = await pushHead(cli.cwd)
+          if (isPushFailure(push)) {
+            console.warn(formatPushLog('archived', push))
+          } else {
+            console.log(formatPushLog('archived', push))
+          }
+        }
       } else {
         console.log(
           `archived: commit skipped (${commit.skippedReason ?? 'unknown'})`,

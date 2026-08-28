@@ -1,10 +1,15 @@
 /**
  * Post-review wrap-up: one fresh fixer agent for `### Issues to fix` only.
- * Appends `## Plan run fixes`, optionally commits, never blocks archive.
+ * Appends `## Plan run fixes`, optionally commits + pushes, never blocks archive.
  */
 import { Agent, CursorAgentError } from '@cursor/sdk'
 import { isPlanComplete } from './archive-plan.js'
-import { commitTaskChanges } from './commit-task.js'
+import {
+  commitTaskChanges,
+  formatPushLog,
+  isPushFailure,
+  pushHead,
+} from './commit-task.js'
 import { loadPlan, savePlan } from './parse-plan.js'
 import { loadModelCatalog, resolveModelPick } from './select-model.js'
 import {
@@ -13,7 +18,12 @@ import {
   hasIssuesToFix,
   truncateNotes,
 } from './task-notes.js'
+import { waitForRunResult } from './wait-run.js'
 import type { CursorPlan, PlanTodo, RunPlanOptions } from './types.js'
+import {
+  planRunLocalOptions,
+  WORKSPACE_INTEGRITY_PROMPT,
+} from './workspace-integrity.js'
 import type { WrapUpReviewResult } from './wrap-up-review.js'
 
 export const PLAN_RUN_FIXES_HEADING = '## Plan run fixes'
@@ -34,6 +44,7 @@ export type WrapUpFixResult = {
   status: 'finished' | 'error' | 'skipped'
   agentId?: string
   selectedModel?: string
+  resolvedModel?: string
   wroteSection: boolean
   commitHash?: string
   error?: string
@@ -122,6 +133,8 @@ export function buildWrapUpFixPrompt(options: {
     '- Do **not** expand scope, add features, or chase Suggestions / nits / Deferred-unless-listed-as-Issues.',
     '- Do **not** run a second Bugbot or `/review`.',
     '- Do **not** git commit (the runner commits after you finish).',
+    '',
+    WORKSPACE_INTEGRITY_PROMPT,
     '',
     '## Project conventions',
     'Follow the project README, architecture docs, and any specs or docs cited by the plan.',
@@ -222,12 +235,15 @@ export async function runWrapUpFix(options: {
     await using agent = await Agent.create({
       apiKey,
       model: pick.selection,
-      local: { cwd },
+      local: planRunLocalOptions(cwd),
     })
 
     const run = await agent.send(prompt)
     console.log(`wrap-up fix: started agent ${agent.agentId} run ${run.id}`)
-    const result = await run.wait()
+    const { result, resolvedModel } = await waitForRunResult(
+      run,
+      'wrap-up fix',
+    )
     const ok = result.status === 'finished'
 
     console.log(`wrap-up fix: ${result.status}`)
@@ -254,6 +270,7 @@ export async function runWrapUpFix(options: {
         status: 'error',
         agentId: agent.agentId,
         selectedModel: pick.id,
+        resolvedModel,
         wroteSection,
         error: result.error?.message ?? `run status: ${result.status}`,
       }
@@ -263,6 +280,7 @@ export async function runWrapUpFix(options: {
       status: 'finished',
       agentId: agent.agentId,
       selectedModel: pick.id,
+      resolvedModel,
       wroteSection,
     }
   } catch (err) {
@@ -308,6 +326,7 @@ async function commitWrapUpIfNeeded(options: {
   cwd: string
   planName: string
   commitAfterTask: boolean
+  pushAfterCommit: boolean
   fixRan: boolean
   reviewWroteSection: boolean
 }): Promise<string | undefined> {
@@ -330,6 +349,14 @@ async function commitWrapUpIfNeeded(options: {
       console.log(
         `wrap-up: committed ${commit.hash} (${todo.content})`,
       )
+      if (options.pushAfterCommit) {
+        const push = await pushHead(options.cwd)
+        if (isPushFailure(push)) {
+          console.warn(formatPushLog('wrap-up', push))
+        } else {
+          console.log(formatPushLog('wrap-up', push))
+        }
+      }
       return commit.hash
     }
     console.log(
@@ -343,7 +370,7 @@ async function commitWrapUpIfNeeded(options: {
 }
 
 /**
- * After wrap-up review: optionally run the fixer, then commit review/fix notes.
+ * After wrap-up review: optionally run the fixer, then commit+push review/fix notes.
  * Never throws — logs and returns (archive proceeds either way).
  */
 export async function maybeRunWrapUpFix(options: {
@@ -432,6 +459,7 @@ export async function maybeRunWrapUpFix(options: {
     cwd: runOptions.cwd,
     planName: plan.name,
     commitAfterTask: runOptions.commitAfterTask,
+    pushAfterCommit: runOptions.pushAfterCommit,
     fixRan,
     reviewWroteSection: reviewResult.wroteSection,
   })

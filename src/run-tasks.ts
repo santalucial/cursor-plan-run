@@ -1,5 +1,10 @@
 import { Agent, CursorAgentError } from '@cursor/sdk'
-import { commitTaskChanges } from './commit-task.js'
+import {
+  commitTaskChanges,
+  formatPushLog,
+  isPushFailure,
+  pushHead,
+} from './commit-task.js'
 import { ensureRipgrepPath } from './ensure-ripgrep.js'
 import { loadPlan, savePlan, setTodoStatus } from './parse-plan.js'
 import { loadModelCatalog, resolveModelPick } from './select-model.js'
@@ -9,7 +14,12 @@ import {
   parseTaskNotes,
   type TaskNotes,
 } from './task-notes.js'
+import { waitForRunResult } from './wait-run.js'
 import type { CursorPlan, PlanTodo, RunPlanOptions } from './types.js'
+import {
+  planRunLocalOptions,
+  WORKSPACE_INTEGRITY_PROMPT,
+} from './workspace-integrity.js'
 import { maybeRunWrapUpFix } from './wrap-up-fix.js'
 import {
   captureStartSha,
@@ -82,7 +92,7 @@ function logResumeState(plan: CursorPlan, runnable: PlanTodo[]): void {
   }
 }
 
-function buildPrompt(plan: CursorPlan, todo: PlanTodo): string {
+export function buildPrompt(plan: CursorPlan, todo: PlanTodo): string {
   const overview = plan.overview ? `\n\n## Plan overview\n${plan.overview}` : ''
   const body = plan.body.trim()
     ? `\n\n## Plan context\n${plan.body.trim()}`
@@ -98,6 +108,7 @@ function buildPrompt(plan: CursorPlan, todo: PlanTodo): string {
     `- content: ${todo.content}`,
     '',
     'Implement this task in the current workspace. Follow project conventions and existing docs.',
+    WORKSPACE_INTEGRITY_PROMPT,
     'Do not create git commits — the plan runner commits after this task finishes.',
     'When done, briefly summarize what changed, then end with this footer (exact headings):',
     '',
@@ -113,14 +124,6 @@ function buildPrompt(plan: CursorPlan, todo: PlanTodo): string {
     '',
     'If nothing to defer or report under a heading, write `none`. Do not git-commit.',
   ].join('\n')
-}
-
-function formatResolvedModel(
-  model: { id: string; params?: Array<{ id: string; value: string }> } | undefined,
-): string | undefined {
-  if (!model) return undefined
-  if (!model.params?.length) return model.id
-  return `${model.id}(${model.params.map((p) => `${p.id}=${p.value}`).join(',')})`
 }
 
 export async function runPlan(
@@ -153,6 +156,11 @@ export async function runPlan(
   )
   console.log(
     `commit after task: ${options.commitAfterTask ? 'yes' : 'no'}`,
+  )
+  console.log(
+    `push after commit: ${
+      options.commitAfterTask && options.pushAfterCommit ? 'yes' : 'no'
+    }`,
   )
   console.log(
     `wrap-up review+fix: ${options.review ? 'yes (after all todos complete)' : 'no'}`,
@@ -236,22 +244,16 @@ export async function runPlan(
       await using agent = await Agent.create({
         apiKey: options.apiKey,
         model: pick.selection,
-        local: { cwd: options.cwd },
+        local: planRunLocalOptions(options.cwd),
       })
 
       const run = await agent.send(prompt)
       console.log(`${label}: started agent ${agent.agentId} run ${run.id}`)
-      const result = await run.wait()
+      const { result, resolvedModel } = await waitForRunResult(run, label)
       const ok = result.status === 'finished'
-      const resolvedModel = formatResolvedModel(result.model)
       const notes = parseTaskNotes(result.result)
 
       console.log(`${label}: ${result.status}`)
-      if (resolvedModel) {
-        console.log(`${label}: resolved model: ${resolvedModel}`)
-      } else {
-        console.log(`${label}: selected model: ${pick.id}`)
-      }
       console.log(formatResultTextForLog(result.result))
 
       if (options.updatePlanFile) {
@@ -272,6 +274,30 @@ export async function runPlan(
           if (commit.committed) {
             commitHash = commit.hash
             console.log(`${label}: committed ${commit.hash}`)
+            if (options.pushAfterCommit) {
+              const push = await pushHead(options.cwd)
+              if (isPushFailure(push)) {
+                console.error(formatPushLog(label, push))
+                results.push({
+                  todo,
+                  agentId: agent.agentId,
+                  runId: result.id,
+                  selectedModel: pick.id,
+                  resolvedModel,
+                  commitHash,
+                  status: 'error',
+                  resultText: result.result,
+                  notes,
+                  error: `committed but push failed: ${push.error}`,
+                })
+                if (!options.continueOnError) {
+                  console.error(`Stopping after push failure on ${todo.id}`)
+                  break
+                }
+                continue
+              }
+              console.log(formatPushLog(label, push))
+            }
           } else {
             console.log(
               `${label}: commit skipped (${commit.skippedReason ?? 'unknown'})`,

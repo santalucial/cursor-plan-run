@@ -23,6 +23,7 @@ be self-contained and session-sized.
 
 If `.cursor/rules/plan-mode-new-chat.mdc` is missing, run `plan-run --init` first (or
 `npx cursor-plan-run -- --init`) and tell the user to keep plan todos session-sized.
+`--init` also installs the workspace-integrity rule and protect-workspace hooks.
 
 ## How to invoke
 
@@ -41,6 +42,7 @@ plan-run path/to/feature.plan.md
 | `--dry-run` | Parse, pick models, and list tasks only |
 | `--model <id\|auto-pick>` | Fixed model or per-task auto-pick (default) |
 | `--no-commit` | Do not git-commit after each successful task |
+| `--no-push` | Do not git-push after each commit (commits still happen) |
 | `--no-notify` | Skip finish sound, banner, and phone relay |
 | `--no-review` | Skip wrap-up Bugbot review and fixer after all todos complete |
 | `--no-archive` | Keep the plan file in place after all todos complete |
@@ -49,8 +51,8 @@ plan-run path/to/feature.plan.md
 | `--continue-on-error` | Keep going after a failed task |
 | `--notify-test` | Send a test desktop + phone alert and exit |
 | `--cwd <path>` | Workspace root for the local agent (default: process.cwd()) |
-| `--init` | Install the session-sized plan rule and this skill into the target cwd |
-| `--force` | With `--init`, overwrite existing rule/skill files |
+| `--init` | Install the session-sized plan rule, workspace-integrity rule + hooks, and this skill |
+| `--force` | With `--init`, overwrite existing rule/skill/hook files |
 | `-h`, `--help` | Show help |
 
 Resume by re-running the same command (completed todos are skipped).
@@ -63,6 +65,7 @@ Resume by re-running the same command (completed todos are skipped).
 | `CURSOR_MODEL` | Optional fixed model; same as `--model` |
 | `PLAN_RUN_NOTIFY=0` | Same as `--no-notify` |
 | `PLAN_RUN_REVIEW=0` | Same as `--no-review` |
+| `PLAN_RUN_PUSH=0` | Same as `--no-push` |
 | `PLAN_RUN_NTFY_TOPIC` | ntfy topic for phone push |
 | `PLAN_RUN_NTFY_SERVER` | ntfy server (default https://ntfy.sh) |
 | `PLAN_RUN_NTFY_TOKEN` | Optional ntfy access token |

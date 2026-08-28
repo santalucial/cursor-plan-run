@@ -116,6 +116,7 @@ describe('buildWrapUpFixPrompt', () => {
     match(prompt, /project README/)
     match(prompt, /architecture docs/)
     match(prompt, /### Leftover/)
+    match(prompt, /Workspace integrity/)
   })
 })
 

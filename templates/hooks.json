@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeShellExecution": [
+      {
+        "command": "bash .cursor/hooks/protect-workspace.sh",
+        "failClosed": true,
+        "timeout": 10,
+        "timeoutSec": 10
+      }
+    ],
+    "preToolUse": [
+      {
+        "command": "bash .cursor/hooks/protect-workspace.sh",
+        "matcher": "Shell|Delete",
+        "failClosed": true,
+        "timeout": 10,
+        "timeoutSec": 10
+      }
+    ]
+  }
+}
