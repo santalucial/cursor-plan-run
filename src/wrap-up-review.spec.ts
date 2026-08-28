@@ -9,6 +9,7 @@ import {
   extractReviewBodyFromResult,
   PLAN_RUN_REVIEW_HEADING,
 } from './wrap-up-review.js'
+import { upsertBotInfoInSection } from './bot-info.js'
 
 function samplePlan(body: string): CursorPlan {
   return {
@@ -140,6 +141,24 @@ describe('hasIssuesToFix integration with appended review', () => {
       ['### Issues to fix', '- missing null check'].join('\n'),
     )
     equal(hasIssuesToFix(issuePlan.body), true)
+  })
+})
+
+describe('wrap-up review bot info upsert', () => {
+  it('keeps Issues to fix when inserting ### Bot info', () => {
+    const plan = appendPlanRunReview(
+      samplePlan('# Body\n'),
+      ['### Issues to fix', '- missing null check'].join('\n'),
+    )
+    const next = upsertBotInfoInSection(plan, 'Plan run review', {
+      requested: 'auto',
+      resolved: 'composer-2.5',
+      agent: 'ag-1',
+      run: 'run-1',
+    })
+    ok(next.body.indexOf('### Bot info') < next.body.indexOf('### Issues to fix'))
+    match(next.body, /missing null check/)
+    equal(hasIssuesToFix(next.body), true)
   })
 })
 

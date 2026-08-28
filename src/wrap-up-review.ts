@@ -2,12 +2,13 @@
  * Post-todo wrap-up: plan-vs-diff coverage + Cursor /review Bugbot for this
  * run's SHA range. Writes `## Plan run review` only — does not fix or commit.
  */
-import { Agent, CursorAgentError } from '@cursor/sdk'
+import { Agent, CursorAgentError, type TokenUsage } from '@cursor/sdk'
 import { execFile } from 'node:child_process'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { isPlanComplete } from './archive-plan.js'
+import { upsertBotInfoInSection, type BotInfo } from './bot-info.js'
 import { loadPlan, savePlan } from './parse-plan.js'
 import { loadModelCatalog, resolveModelPick } from './select-model.js'
 import {
@@ -37,8 +38,10 @@ export type WrapUpReviewResult = {
   startSha?: string
   endSha?: string
   agentId?: string
+  runId?: string
   selectedModel?: string
   resolvedModel?: string
+  usage?: TokenUsage
   wroteSection: boolean
   error?: string
   skippedReason?: string
@@ -394,11 +397,18 @@ export async function runWrapUpReview(options: {
     console.log(
       `wrap-up review: started agent ${agent.agentId} run ${run.id}`,
     )
-    const { result, resolvedModel } = await waitForRunResult(
+    const { result, resolvedModel, usage } = await waitForRunResult(
       run,
       'wrap-up review',
     )
     const ok = result.status === 'finished'
+    const botInfo: BotInfo = {
+      requested: pick.id,
+      resolved: resolvedModel ?? pick.id,
+      agent: agent.agentId,
+      run: result.id,
+      usage,
+    }
 
     console.log(`wrap-up review: ${result.status}`)
     console.log(formatResultTextForLog(result.result))
@@ -415,13 +425,14 @@ export async function runWrapUpReview(options: {
       if (existing === undefined) {
         const body = extractReviewBodyFromResult(result.result)
         current = appendPlanRunReview(current, body)
-        savePlan(current)
         wroteSection = true
         console.log('wrap-up review: wrote ## Plan run review from agent result')
       } else {
         wroteSection = true
         console.log('wrap-up review: ## Plan run review already on plan')
       }
+      current = upsertBotInfoInSection(current, 'Plan run review', botInfo)
+      savePlan(current)
     }
 
     if (!ok) {
@@ -430,8 +441,10 @@ export async function runWrapUpReview(options: {
         startSha,
         endSha,
         agentId: agent.agentId,
+        runId: result.id,
         selectedModel: pick.id,
         resolvedModel,
+        usage,
         wroteSection,
         error: result.error?.message ?? `run status: ${result.status}`,
       }
@@ -442,8 +455,10 @@ export async function runWrapUpReview(options: {
       startSha,
       endSha,
       agentId: agent.agentId,
+      runId: result.id,
       selectedModel: pick.id,
       resolvedModel,
+      usage,
       wroteSection,
     }
   } catch (err) {

@@ -1,3 +1,4 @@
+import { formatBotInfo, type BotInfo } from './bot-info.js'
 import type { CursorPlan } from './types.js'
 
 /** Soft cap for stored / printed note bodies (~8KB). */
@@ -132,14 +133,18 @@ export function parseTaskNotes(
 
 /**
  * Format a single todo subsection for `## Plan run notes` (overall 8KB cap).
+ * Optional `botInfo` is rendered first as `#### Bot info`.
  */
 export function formatTodoNotesSubsection(
   todoId: string,
   notes: TaskNotes,
+  botInfo?: BotInfo,
 ): { text: string; truncated: boolean } {
-  const body = [
-    `### ${todoId}`,
-    '',
+  const parts = [`### ${todoId}`, '']
+  if (botInfo) {
+    parts.push(formatBotInfo(botInfo, 4), '')
+  }
+  parts.push(
     '#### Done',
     notes.done.trim() || 'none',
     '',
@@ -151,8 +156,8 @@ export function formatTodoNotesSubsection(
     '',
     '#### Suggestions',
     notes.suggestions.trim() || 'none',
-  ].join('\n')
-  return truncateNotes(body)
+  )
+  return truncateNotes(parts.join('\n'))
 }
 
 /**
@@ -163,8 +168,9 @@ export function appendTodoNotes(
   plan: CursorPlan,
   todoId: string,
   notes: TaskNotes,
+  botInfo?: BotInfo,
 ): CursorPlan {
-  const { text: subsection } = formatTodoNotesSubsection(todoId, notes)
+  const { text: subsection } = formatTodoNotesSubsection(todoId, notes, botInfo)
   const body = plan.body
   const headingRe = /^## Plan run notes\s*$/m
   const headingMatch = headingRe.exec(body)

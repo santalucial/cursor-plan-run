@@ -2,8 +2,9 @@
  * Post-review wrap-up: one fresh fixer agent for `### Issues to fix` only.
  * Appends `## Plan run fixes`, optionally commits + pushes, never blocks archive.
  */
-import { Agent, CursorAgentError } from '@cursor/sdk'
+import { Agent, CursorAgentError, type TokenUsage } from '@cursor/sdk'
 import { isPlanComplete } from './archive-plan.js'
+import { upsertBotInfoInSection, type BotInfo } from './bot-info.js'
 import {
   commitTaskChanges,
   formatPushLog,
@@ -43,8 +44,10 @@ const RECORD_REVIEW_TODO: PlanTodo = {
 export type WrapUpFixResult = {
   status: 'finished' | 'error' | 'skipped'
   agentId?: string
+  runId?: string
   selectedModel?: string
   resolvedModel?: string
+  usage?: TokenUsage
   wroteSection: boolean
   commitHash?: string
   error?: string
@@ -240,11 +243,18 @@ export async function runWrapUpFix(options: {
 
     const run = await agent.send(prompt)
     console.log(`wrap-up fix: started agent ${agent.agentId} run ${run.id}`)
-    const { result, resolvedModel } = await waitForRunResult(
+    const { result, resolvedModel, usage } = await waitForRunResult(
       run,
       'wrap-up fix',
     )
     const ok = result.status === 'finished'
+    const botInfo: BotInfo = {
+      requested: pick.id,
+      resolved: resolvedModel ?? pick.id,
+      agent: agent.agentId,
+      run: result.id,
+      usage,
+    }
 
     console.log(`wrap-up fix: ${result.status}`)
     console.log(formatResultTextForLog(result.result))
@@ -256,21 +266,24 @@ export async function runWrapUpFix(options: {
       if (existing === undefined) {
         const body = extractFixesBodyFromResult(result.result)
         current = appendPlanRunFixes(current, body)
-        savePlan(current)
         wroteSection = true
         console.log('wrap-up fix: wrote ## Plan run fixes from agent result')
       } else {
         wroteSection = true
         console.log('wrap-up fix: ## Plan run fixes already on plan')
       }
+      current = upsertBotInfoInSection(current, 'Plan run fixes', botInfo)
+      savePlan(current)
     }
 
     if (!ok) {
       return {
         status: 'error',
         agentId: agent.agentId,
+        runId: result.id,
         selectedModel: pick.id,
         resolvedModel,
+        usage,
         wroteSection,
         error: result.error?.message ?? `run status: ${result.status}`,
       }
@@ -279,8 +292,10 @@ export async function runWrapUpFix(options: {
     return {
       status: 'finished',
       agentId: agent.agentId,
+      runId: result.id,
       selectedModel: pick.id,
       resolvedModel,
+      usage,
       wroteSection,
     }
   } catch (err) {

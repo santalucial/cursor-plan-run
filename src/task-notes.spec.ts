@@ -10,6 +10,7 @@ import {
   countContentListItems,
   extractWrapUpCounts,
   formatResultTextForLog,
+  formatTodoNotesSubsection,
   hasIssuesToFix,
   parseTaskNotes,
   truncateNotes,
@@ -203,6 +204,72 @@ describe('appendTodoNotes', () => {
     match(next.body, /## Other section\n\nkeep me/)
     match(next.body, /### task-a/)
     match(next.body, /### old/)
+  })
+
+  it('puts #### Bot info first and replaces it on resume', () => {
+    const notes = parseTaskNotes(
+      [
+        '## Task notes',
+        '### Done',
+        '- first pass',
+        '### Deferred',
+        '- none',
+        '### Issues',
+        '- none',
+        '### Suggestions',
+        '- none',
+      ].join('\n'),
+    )
+    const formatted = formatTodoNotesSubsection('implement-auth', notes, {
+      requested: 'auto',
+      resolved: 'composer-2.5',
+      agent: 'ag-1',
+      run: 'run-1',
+      usage: {
+        inputTokens: 12345,
+        outputTokens: 678,
+        cacheReadTokens: 1000,
+        cacheWriteTokens: 200,
+        totalTokens: 14023,
+      },
+    })
+    match(formatted.text, /### implement-auth\n\n#### Bot info\n/)
+    match(formatted.text, /- requested: auto/)
+    match(formatted.text, /- resolved: composer-2.5/)
+    match(formatted.text, /- tokens: 12345 in \/ 678 out \/ 14023 total \(cache 1000r\/200w\)/)
+    ok(formatted.text.indexOf('#### Bot info') < formatted.text.indexOf('#### Done'))
+
+    let plan = appendTodoNotes(planWithBody('\n# Body\n'), 'implement-auth', notes, {
+      requested: 'auto',
+      resolved: 'composer-2.5',
+      agent: 'ag-1',
+      run: 'run-1',
+    })
+    const updated = parseTaskNotes(
+      [
+        '## Task notes',
+        '### Done',
+        '- retry',
+        '### Deferred',
+        '- none',
+        '### Issues',
+        '- none',
+        '### Suggestions',
+        '- none',
+      ].join('\n'),
+    )
+    plan = appendTodoNotes(plan, 'implement-auth', updated, {
+      requested: 'auto',
+      resolved: 'gpt-5',
+      agent: 'ag-2',
+      run: 'run-2',
+    })
+    equal((plan.body.match(/### implement-auth/g) ?? []).length, 1)
+    equal((plan.body.match(/#### Bot info/g) ?? []).length, 1)
+    match(plan.body, /- resolved: gpt-5/)
+    match(plan.body, /- agent: ag-2/)
+    equal(plan.body.includes('first pass'), false)
+    match(plan.body, /retry/)
   })
 })
 

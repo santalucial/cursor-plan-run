@@ -1,4 +1,5 @@
-import { Agent, CursorAgentError } from '@cursor/sdk'
+import { Agent, CursorAgentError, type TokenUsage } from '@cursor/sdk'
+import type { BotInfo } from './bot-info.js'
 import {
   commitTaskChanges,
   formatPushLog,
@@ -20,10 +21,11 @@ import {
   planRunLocalOptions,
   WORKSPACE_INTEGRITY_PROMPT,
 } from './workspace-integrity.js'
-import { maybeRunWrapUpFix } from './wrap-up-fix.js'
+import { maybeRunWrapUpFix, type WrapUpFixResult } from './wrap-up-fix.js'
 import {
   captureStartSha,
   maybeRunWrapUpReview,
+  type WrapUpReviewResult,
 } from './wrap-up-review.js'
 
 export type TaskRunResult = {
@@ -32,12 +34,19 @@ export type TaskRunResult = {
   runId?: string
   selectedModel?: string
   resolvedModel?: string
+  usage?: TokenUsage
   commitHash?: string
   status: 'finished' | 'error' | 'cancelled' | 'skipped' | 'dry-run'
   error?: string
   resultText?: string
   /** Parsed `## Task notes` footer (or Done fallback) from resultText. */
   notes?: TaskNotes
+}
+
+export type PlanRunOutcome = {
+  results: TaskRunResult[]
+  review: WrapUpReviewResult
+  fix: WrapUpFixResult
 }
 
 function selectTodos(plan: CursorPlan, options: RunPlanOptions): PlanTodo[] {
@@ -128,7 +137,7 @@ export function buildPrompt(plan: CursorPlan, todo: PlanTodo): string {
 
 export async function runPlan(
   options: RunPlanOptions,
-): Promise<TaskRunResult[]> {
+): Promise<PlanRunOutcome> {
   const rgPath = ensureRipgrepPath()
   if (rgPath) {
     console.log(`ripgrep: ${rgPath}`)
@@ -144,7 +153,19 @@ export async function runPlan(
   if (todos.length === 0) {
     console.log('No matching todos to run (nothing to resume).')
     logResumeState(plan, [])
-    return []
+    return {
+      results: [],
+      review: {
+        status: 'skipped',
+        wroteSection: false,
+        skippedReason: 'no matching todos',
+      },
+      fix: {
+        status: 'skipped',
+        wroteSection: false,
+        skippedReason: 'no matching todos',
+      },
+    }
   }
 
   console.log(
@@ -249,9 +270,16 @@ export async function runPlan(
 
       const run = await agent.send(prompt)
       console.log(`${label}: started agent ${agent.agentId} run ${run.id}`)
-      const { result, resolvedModel } = await waitForRunResult(run, label)
+      const { result, resolvedModel, usage } = await waitForRunResult(run, label)
       const ok = result.status === 'finished'
       const notes = parseTaskNotes(result.result)
+      const botInfo: BotInfo = {
+        requested: pick.id,
+        resolved: resolvedModel ?? pick.id,
+        agent: agent.agentId,
+        run: result.id,
+        usage,
+      }
 
       console.log(`${label}: ${result.status}`)
       console.log(formatResultTextForLog(result.result))
@@ -259,7 +287,7 @@ export async function runPlan(
       if (options.updatePlanFile) {
         plan = setTodoStatus(plan, todo.id, ok ? 'completed' : 'error')
         // Notes ride in the per-task commit — persist before commitTaskChanges.
-        plan = appendTodoNotes(plan, todo.id, notes)
+        plan = appendTodoNotes(plan, todo.id, notes, botInfo)
         savePlan(plan)
       }
 
@@ -284,6 +312,7 @@ export async function runPlan(
                   runId: result.id,
                   selectedModel: pick.id,
                   resolvedModel,
+                  usage,
                   commitHash,
                   status: 'error',
                   resultText: result.result,
@@ -317,6 +346,7 @@ export async function runPlan(
             runId: result.id,
             selectedModel: pick.id,
             resolvedModel,
+            usage,
             status: 'error',
             resultText: result.result,
             notes,
@@ -336,6 +366,7 @@ export async function runPlan(
         runId: result.id,
         selectedModel: pick.id,
         resolvedModel,
+        usage,
         commitHash,
         status: result.status,
         resultText: result.result,
@@ -362,12 +393,16 @@ export async function runPlan(
 
       if (options.updatePlanFile) {
         plan = setTodoStatus(plan, todo.id, 'error')
+        plan = appendTodoNotes(plan, todo.id, parseTaskNotes(undefined), {
+          requested: pick.id,
+        })
         savePlan(plan)
       }
 
       results.push({
         todo,
         selectedModel: pick.id,
+        resolvedModel: pick.id,
         status: 'error',
         error: message,
       })
@@ -381,16 +416,16 @@ export async function runPlan(
 
   // Wrap-up Bugbot review + one fixer pass before archive (caller archives).
   // Review/fixer errors must not throw — archive still proceeds.
-  const reviewResult = await maybeRunWrapUpReview({
+  const review = await maybeRunWrapUpReview({
     runOptions: options,
     startSha,
     catalog,
   })
-  await maybeRunWrapUpFix({
+  const fix = await maybeRunWrapUpFix({
     runOptions: options,
-    reviewResult,
+    reviewResult: review,
     catalog,
   })
 
-  return results
+  return { results, review, fix }
 }

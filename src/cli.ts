@@ -42,11 +42,18 @@ import {
 import { loadPlan } from './parse-plan.js'
 import { runPlan, type TaskRunResult } from './run-tasks.js'
 import {
+  collectSessionUsages,
+  formatRunTokenTotal,
+  formatTokensLine,
+} from './bot-info.js'
+import {
   buildFinishNotesExcerpt,
   extractWrapUpCounts,
   parseTaskNotes,
 } from './task-notes.js'
 import type { PlanTodoStatus, RunPlanOptions } from './types.js'
+import type { WrapUpFixResult } from './wrap-up-fix.js'
+import type { WrapUpReviewResult } from './wrap-up-review.js'
 
 type CliArgs = {
   planPath?: string
@@ -315,7 +322,7 @@ async function main(): Promise<number> {
   const planLabel = basename(cli.planPath).replace(/\.plan\.md$/i, '')
 
   try {
-    const results = await runPlan(options)
+    const { results, review, fix } = await runPlan(options)
     const failed = results.filter((r) => r.status === 'error').length
     const finished = results.filter((r) => r.status === 'finished').length
     const dry = results.filter((r) => r.status === 'dry-run').length
@@ -336,18 +343,23 @@ async function main(): Promise<number> {
       summary = [`${countLine}; ${archiveNote}`, ...rest].join('\n')
     }
 
+    const tokenTotal = formatRunTokenTotal(
+      collectSessionUsages({ tasks: results, review, fix }),
+    )
+    if (tokenTotal) {
+      const [countLine, ...rest] = summary.split('\n')
+      summary = [countLine, tokenTotal, ...rest].join('\n')
+    }
+
     console.log('\n---')
     console.log(summary)
     for (const r of results) {
       if (r.selectedModel) {
-        console.log(
-          `  ${r.todo.id}: model=${r.selectedModel}` +
-            (r.resolvedModel ? ` resolved=${r.resolvedModel}` : '') +
-            (r.commitHash ? ` commit=${r.commitHash}` : '') +
-            ` status=${r.status}`,
-        )
+        console.log(formatSessionSummaryLine(r.todo.id, r))
       }
     }
+    logWrapUpSession('wrap-up-review', review)
+    logWrapUpSession('wrap-up-fix', fix)
 
     if (cli.notify && !cli.dryRun && results.length > 0) {
       await notifyPlanFinished({
@@ -397,6 +409,35 @@ function buildRunNotesExcerpt(
   }
 
   return buildFinishNotesExcerpt(todoNotes, extras)
+}
+
+function formatSessionSummaryLine(
+  id: string,
+  session: {
+    selectedModel?: string
+    resolvedModel?: string
+    usage?: TaskRunResult['usage']
+    commitHash?: string
+    status: string
+  },
+): string {
+  return (
+    `  ${id}: model=${session.selectedModel}` +
+    (session.resolvedModel ? ` resolved=${session.resolvedModel}` : '') +
+    (session.status !== 'dry-run'
+      ? ` tokens=${formatTokensLine(session.usage)}`
+      : '') +
+    (session.commitHash ? ` commit=${session.commitHash}` : '') +
+    ` status=${session.status}`
+  )
+}
+
+function logWrapUpSession(
+  id: string,
+  session: WrapUpReviewResult | WrapUpFixResult,
+): void {
+  if (session.status === 'skipped' || !session.selectedModel) return
+  console.log(formatSessionSummaryLine(id, session))
 }
 
 /**

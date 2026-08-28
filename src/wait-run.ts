@@ -1,4 +1,5 @@
-import type { ModelSelection, Run, RunResult } from '@cursor/sdk'
+import type { ModelSelection, Run, RunResult, TokenUsage } from '@cursor/sdk'
+import { formatTokensLine, sumTokenUsages } from './bot-info.js'
 import { formatModelSelection } from './select-model.js'
 
 function isRouterId(id: string): boolean {
@@ -18,18 +19,22 @@ export function preferReportedModel(
 }
 
 /**
- * Wait for a run and log the model Cursor actually used.
+ * Wait for a run and log the model Cursor actually used plus token usage.
  *
  * The system init event is emitted at the start of a run and often carries the
  * routed underlying model when Auto/Router was requested. `result.model` is
  * the run's resolved selection (sometimes still `auto`).
+ *
+ * Usage: `result.usage` (cumulative) else `run.usage` else the sum of stream
+ * `usage` events (those are per-turn, not cumulative).
  */
 export async function waitForRunResult(
   run: Run,
   logPrefix: string,
-): Promise<{ result: RunResult; resolvedModel?: string }> {
+): Promise<{ result: RunResult; resolvedModel?: string; usage?: TokenUsage }> {
   let fromStream: ModelSelection | undefined
   let announced: string | undefined
+  const streamUsages: TokenUsage[] = []
 
   const announce = (model: ModelSelection | undefined): string | undefined => {
     const formatted = formatModelSelection(model)
@@ -45,6 +50,9 @@ export async function waitForRunResult(
         if (event.type === 'system' && event.model) {
           fromStream = preferReportedModel(fromStream, event.model)
           announce(fromStream)
+        }
+        if (event.type === 'usage' && event.usage) {
+          streamUsages.push(event.usage)
         }
       }
     } catch {
@@ -65,5 +73,8 @@ export async function waitForRunResult(
     console.log(`${logPrefix}: cursor model: (not reported)`)
   }
 
-  return { result, resolvedModel }
+  const usage = result.usage ?? run.usage ?? sumTokenUsages(streamUsages)
+  console.log(`${logPrefix}: tokens: ${formatTokensLine(usage)}`)
+
+  return { result, resolvedModel, usage }
 }

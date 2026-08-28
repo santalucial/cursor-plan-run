@@ -9,6 +9,7 @@ import {
   PLAN_RUN_FIXES_HEADING,
   shouldRunWrapUpFix,
 } from './wrap-up-fix.js'
+import { upsertBotInfoInSection } from './bot-info.js'
 import type { WrapUpReviewResult } from './wrap-up-review.js'
 import { appendPlanRunReview } from './wrap-up-review.js'
 
@@ -176,5 +177,26 @@ describe('shouldRunWrapUpFix', () => {
       ).run,
       true,
     )
+  })
+})
+
+describe('wrap-up fix bot info upsert', () => {
+  it('keeps Fixed/Leftover and replaces an existing Bot info block', () => {
+    const plan = appendPlanRunFixes(
+      samplePlan('# Body\n'),
+      ['### Bot info', '- requested: old', '', '### Fixed', '- null check', '', '### Leftover', '- none'].join('\n'),
+    )
+    const next = upsertBotInfoInSection(plan, 'Plan run fixes', {
+      requested: 'auto',
+      resolved: 'composer-2.5',
+      agent: 'ag-2',
+      run: 'run-2',
+    })
+    equal(next.body.includes('requested: old'), false)
+    match(next.body, /- requested: auto/)
+    ok(next.body.indexOf('### Bot info') < next.body.indexOf('### Fixed'))
+    match(next.body, /### Fixed\n- null check/)
+    match(next.body, /### Leftover\n- none/)
+    equal((next.body.match(/### Bot info/g) ?? []).length, 1)
   })
 })
