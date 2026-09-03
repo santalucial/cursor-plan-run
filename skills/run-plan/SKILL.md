@@ -45,6 +45,7 @@ plan-run path/to/feature.plan.md
 | `--no-push` | Do not git-push after each commit (commits still happen) |
 | `--no-notify` | Skip finish sound, banner, and phone relay |
 | `--no-review` | Skip wrap-up Bugbot review and fixer after all todos complete |
+| `--no-hooks` | Skip `.plan-run.json` `onComplete` after each task |
 | `--no-archive` | Keep the plan file in place after all todos complete |
 | `--from <todo-id>` | Start at this todo id (inclusive) |
 | `--status <list>` | Comma statuses to run (default: pending,in-progress,error) |
@@ -57,6 +58,10 @@ plan-run path/to/feature.plan.md
 
 Resume by re-running the same command (completed todos are skipped).
 
+If the workspace has `.plan-run.json` with `onComplete` / `hooks.onComplete` (e.g. `npm test`), the runner executes that command after each task and follow-ups on the same agent when it fails. Mention `--no-hooks` only if the user asked to skip it.
+
+If the workspace has `.plan-run.json` with `onComplete` (e.g. `"npm test"`), each task is gated on that command. The agent is told to run it, the runner re-runs it after the agent stops, and on failure the same agent gets a follow-up with the output. Skip with `--no-hooks`.
+
 ## Environment
 
 | Variable | Notes |
@@ -65,6 +70,7 @@ Resume by re-running the same command (completed todos are skipped).
 | `CURSOR_MODEL` | Optional fixed model; same as `--model` |
 | `PLAN_RUN_NOTIFY=0` | Same as `--no-notify` |
 | `PLAN_RUN_REVIEW=0` | Same as `--no-review` |
+| `PLAN_RUN_HOOKS=0` | Same as `--no-hooks` |
 | `PLAN_RUN_PUSH=0` | Same as `--no-push` |
 | `PLAN_RUN_NTFY_TOPIC` | ntfy topic for phone push |
 | `PLAN_RUN_NTFY_SERVER` | ntfy server (default https://ntfy.sh) |

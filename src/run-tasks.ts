@@ -1,5 +1,12 @@
 import { Agent, CursorAgentError, type TokenUsage } from '@cursor/sdk'
-import type { BotInfo } from './bot-info.js'
+import { sumTokenUsages, type BotInfo } from './bot-info.js'
+import {
+  completeHookPromptSection,
+  formatHookCommands,
+  loadCompleteHook,
+  runCompleteHookUntilPass,
+  type LoadedCompleteHook,
+} from './complete-hook.js'
 import {
   commitTaskChanges,
   formatPushLog,
@@ -101,11 +108,41 @@ function logResumeState(plan: CursorPlan, runnable: PlanTodo[]): void {
   }
 }
 
-export function buildPrompt(plan: CursorPlan, todo: PlanTodo): string {
+function resolveRunCompleteHook(
+  options: RunPlanOptions,
+): LoadedCompleteHook | undefined {
+  if (!options.hooks) return undefined
+  const loaded = loadCompleteHook(options.cwd)
+  if (loaded.status === 'invalid') {
+    throw new Error(
+      `Invalid ${loaded.path}: ${loaded.error}`,
+    )
+  }
+  if (loaded.status !== 'loaded') return undefined
+  return loaded.hook
+}
+
+function formatCompleteHookLog(
+  hook: LoadedCompleteHook | undefined,
+  enabled: boolean,
+): string {
+  if (!enabled) return 'complete hook: disabled'
+  if (!hook) return 'complete hook: none'
+  return `complete hook: ${formatHookCommands(hook.commands)} (${hook.configPath})`
+}
+
+export function buildPrompt(
+  plan: CursorPlan,
+  todo: PlanTodo,
+  options?: { completeHookCommands?: string[] },
+): string {
   const overview = plan.overview ? `\n\n## Plan overview\n${plan.overview}` : ''
   const body = plan.body.trim()
     ? `\n\n## Plan context\n${plan.body.trim()}`
     : ''
+  const completeCheck = completeHookPromptSection(
+    options?.completeHookCommands ?? [],
+  )
 
   return [
     `You are executing one task from Cursor plan "${plan.name}".`,
@@ -118,6 +155,7 @@ export function buildPrompt(plan: CursorPlan, todo: PlanTodo): string {
     '',
     'Implement this task in the current workspace. Follow project conventions and existing docs.',
     WORKSPACE_INTEGRITY_PROMPT,
+    ...(completeCheck ? [completeCheck] : []),
     'Do not create git commits — the plan runner commits after this task finishes.',
     'When done, briefly summarize what changed, then end with this footer (exact headings):',
     '',
@@ -147,6 +185,7 @@ export async function runPlan(
     )
   }
 
+  const completeHook = resolveRunCompleteHook(options)
   let plan = loadPlan(options.planPath)
   const todos = selectTodos(plan, options)
 
@@ -186,6 +225,7 @@ export async function runPlan(
   console.log(
     `wrap-up review+fix: ${options.review ? 'yes (after all todos complete)' : 'no'}`,
   )
+  console.log(formatCompleteHookLog(completeHook, options.hooks))
   logResumeState(plan, todos)
   if (options.dryRun) console.log('dry-run: no agents will be started')
 
@@ -259,7 +299,9 @@ export async function runPlan(
       savePlan(plan)
     }
 
-    const prompt = buildPrompt(plan, todo)
+    const prompt = buildPrompt(plan, todo, {
+      completeHookCommands: completeHook?.commands,
+    })
 
     try {
       await using agent = await Agent.create({
@@ -270,8 +312,30 @@ export async function runPlan(
 
       const run = await agent.send(prompt)
       console.log(`${label}: started agent ${agent.agentId} run ${run.id}`)
-      const { result, resolvedModel, usage } = await waitForRunResult(run, label)
-      const ok = result.status === 'finished'
+      let { result, resolvedModel, usage } = await waitForRunResult(run, label)
+      let ok = result.status === 'finished'
+      let hookError: string | undefined
+
+      if (ok && completeHook) {
+        const gate = await runCompleteHookUntilPass({
+          agent,
+          hook: completeHook,
+          cwd: options.cwd,
+          logPrefix: label,
+        })
+        usage = sumTokenUsages([usage, gate.usage])
+        if (gate.resolvedModel) {
+          resolvedModel = gate.resolvedModel
+        }
+        if (gate.lastResult) {
+          result = gate.lastResult
+        }
+        if (!gate.ok) {
+          ok = false
+          hookError = gate.error
+        }
+      }
+
       const notes = parseTaskNotes(result.result)
       const botInfo: BotInfo = {
         requested: pick.id,
@@ -281,7 +345,9 @@ export async function runPlan(
         usage,
       }
 
-      console.log(`${label}: ${result.status}`)
+      console.log(
+        `${label}: ${ok ? result.status : hookError ? 'error' : result.status}`,
+      )
       console.log(formatResultTextForLog(result.result))
 
       if (options.updatePlanFile) {
@@ -368,12 +434,14 @@ export async function runPlan(
         resolvedModel,
         usage,
         commitHash,
-        status: result.status,
+        status: ok ? result.status : hookError ? 'error' : result.status,
         resultText: result.result,
         notes,
         error: ok
           ? undefined
-          : (result.error?.message ?? `run status: ${result.status}`),
+          : (hookError ??
+            result.error?.message ??
+            `run status: ${result.status}`),
       })
 
       if (!ok && !options.continueOnError) {

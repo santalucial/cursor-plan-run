@@ -25,7 +25,7 @@ Running a complex, multi-step Cursor plan interactively inside a single chat win
 1. You write a `*.plan.md` in Plan mode where each todo is **session-sized**.
 2. Start `plan-run` and walk away.
 3. Each todo runs in a **fresh local `@cursor/sdk` agent session** with zero prior chat history contamination.
-4. Each successful step is automatically git-committed **and pushed** so each SHA hits the remote (and CI) on its own. The agent's final text is printed and appended under `## Plan run notes` on the plan file.
+4. Each successful step is automatically git-committed **and pushed** so each SHA hits the remote (and CI) on its own. The agent's final text is printed and appended under `## Plan run notes` on the plan file. If `.plan-run.json` defines an `onComplete` command (e.g. `npm test`), the runner re-runs it after the agent stops and follow-ups on that same session until it passes.
 5. After **all todos complete**, a wrap-up Bugbot review writes `## Plan run review`; if it lists addressable issues, one fixer session implements them and writes `## Plan run fixes`.
 6. When the run completes (or if a task fails), you receive a **desktop notification & chime** plus an optional **phone push notification** (via [ntfy](https://ntfy.sh) or Telegram). The ping may include Deferred/Issues leftovers.
 7. If interrupted or failed, simply re-run the exact same command to **resume** from where it left off.
@@ -112,6 +112,9 @@ plan-run .cursor/plans/feature.plan.md --no-push
 # Skip wrap-up Bugbot review (+ fixer) after all todos complete
 plan-run .cursor/plans/feature.plan.md --no-review
 
+# Skip .plan-run.json onComplete (tests/lint) after each task
+plan-run .cursor/plans/feature.plan.md --no-hooks
+
 # Test your finish notification (desktop sound + phone alert)
 plan-run --notify-test
 ```
@@ -127,6 +130,7 @@ plan-run --notify-test
 - **Resuming & Retries**: Reads status directly from the plan frontmatter. Skips `completed` todos, and executes `pending`, `in-progress`, and `error` tasks.
 - **Wrap-up review**: After all todos complete (and before archive), one extra local agent compares this run's commits (`startSha..HEAD`) to the plan and runs Cursor `/review` Bugbot with `Diff: natural language` (needed when committing on `main`, where branch-vs-main is empty). Appends `## Plan run review` (including `### Issues to fix`). The runner upserts `### Bot info` at the start of that section after the agent finishes. Does not edit source. Disable with `--no-review` or `PLAN_RUN_REVIEW=0` (also skips the fixer). Review-agent failures are logged and do not block archive.
 - **Wrap-up fixer**: When `## Plan run review` lists addressable items under `### Issues to fix`, a **second** fresh local agent implements those only (one pass, no second Bugbot). Appends `## Plan run fixes` (`### Fixed` / `### Leftover`). The runner upserts `### Bot info` at the start of that section. Commits as `plan(<name>): address wrap-up review issues` when commits are enabled (or `plan(<name>): record run review` if the fixer was skipped and only review notes remain). Fixer failures still archive; leftovers stay on the plan.
+- **Completion hook**: If `.plan-run.json` in `--cwd` defines `onComplete` or `hooks.onComplete` (for example `"npm test"`), each task agent is told to run that command before stopping. After the agent finishes, the runner re-runs it. On failure it sends a follow-up to the **same** agent with the command output (default 2 follow-ups). The task is not marked completed or committed until the hook passes. Missing config is a no-op; invalid JSON fails the run. Disable with `--no-hooks` or `PLAN_RUN_HOOKS=0`.
 - **Automatic Archiving**: When all todos are completed, moves the plan file to a sibling `archived/` folder with a local `yyyymmdd-` prefix (e.g. `.cursor/plans/foo.plan.md` → `.cursor/plans/archived/20260826-foo.plan.md`) and commits the archive move. If that dated filename already exists, a time suffix is appended (`20260826-foo-151630.plan.md`). Disable with `--no-archive`.
 - **Workspace integrity**: `--init` installs `.cursor/rules/workspace-integrity.mdc` and a Cursor hook that denies `rm -rf` of the workspace / `.git` / top-level source dirs, and clone-over-the-repo. Local SDK agents load project hooks via `settingSources: ['project']`. Agents also get the same hard rule in their prompt.
 - **Ripgrep Auto-Configuration**: Automatically resolves and seeds `CURSOR_RIPGREP_PATH` from `@cursor/sdk` platform binaries or local Cursor installations to prevent search failures.
@@ -170,6 +174,33 @@ plan-run --notify-test
 
 ---
 
+## Completion hook (`.plan-run.json`)
+
+Put a config file in the **workspace cwd** (`--cwd`, default `process.cwd()`):
+
+```json
+{
+  "hooks": {
+    "onComplete": "npm test"
+  },
+  "timeoutSec": 300,
+  "maxAttempts": 2
+}
+```
+
+Top-level `"onComplete": "npm test"` is also accepted. `onComplete` can be an array of commands (run in order; first failure stops) or an object with its own `command` / `timeoutSec` / `maxAttempts`. If both `hooks.onComplete` and top-level `onComplete` are set, the nested one wins.
+
+After each task agent finishes:
+
+1. The runner executes `onComplete` in that cwd.
+2. Exit `0` → the task is completed (and committed, if commits are enabled).
+3. Non-zero / timeout → follow-up on the **same** agent with the command output, asking it to fix the failures (like telling it to run `npm test` again). Default `maxAttempts` is 2 follow-ups.
+4. If the hook still fails, the todo is marked `error` and is not committed.
+
+A missing file means no hook. Invalid JSON or types abort the run. Copy `templates/plan-run.json` from this package as a starting point.
+
+---
+
 ## CLI Options
 
 | Flag | Description | Default |
@@ -186,6 +217,7 @@ plan-run --notify-test
 | `--no-update-plan` | Do not update status in the `.plan.md` file | `false` |
 | `--no-notify` | Skip desktop chime, banner, and phone relay | `false` |
 | `--no-review` | Skip wrap-up Bugbot review and fixer after all todos complete | `false` |
+| `--no-hooks` | Skip `.plan-run.json` `onComplete` after each task | `false` |
 | `--continue-on-error` | Keep running remaining tasks if a task fails | `false` |
 | `--notify-test` | Send a test desktop + phone alert and exit | `false` |
 | `--init` | Install session-sized plan rule, workspace-integrity rule + hooks, and agent skill | `false` |
@@ -203,6 +235,7 @@ plan-run --notify-test
 | `CURSOR_RIPGREP_PATH` | Absolute path to `rg` binary (auto-detected if unset) |
 | `PLAN_RUN_NOTIFY` | Set to `0` to disable notifications (same as `--no-notify`) |
 | `PLAN_RUN_REVIEW` | Set to `0` to skip wrap-up Bugbot review and fixer (same as `--no-review`) |
+| `PLAN_RUN_HOOKS` | Set to `0` to skip `.plan-run.json` `onComplete` (same as `--no-hooks`) |
 | `PLAN_RUN_PUSH` | Set to `0` to skip git push after each commit (same as `--no-push`) |
 | `PLAN_RUN_NTFY_TOPIC` | ntfy topic for phone push notifications |
 | `PLAN_RUN_NTFY_SERVER` | ntfy server URL (default: `https://ntfy.sh`) |

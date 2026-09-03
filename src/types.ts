@@ -57,4 +57,10 @@ export type RunPlanOptions = {
    * `PLAN_RUN_REVIEW=0`.
    */
   review: boolean
+  /**
+   * After each successful task agent stop, run `onComplete` from
+   * `.plan-run.json` in `cwd` and follow up on the same agent if it fails.
+   * Disable with `--no-hooks` or `PLAN_RUN_HOOKS=0`.
+   */
+  hooks: boolean
 }

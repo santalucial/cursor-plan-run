@@ -11,9 +11,10 @@
  *
  * Defaults: auto-pick model per task, commit after each success and push that
  * commit, resume by skipping completed todos (re-runs pending / in-progress /
- * error). When every todo is completed, run wrap-up Bugbot review + optional
- * fixer (unless --no-review), then move the plan file to a sibling archived/
- * folder as yyyymmdd-<name>.plan.md.
+ * error). After each successful task, optional `.plan-run.json` `onComplete`
+ * is re-run (follow-up on the same agent on failure). When every todo is
+ * completed, run wrap-up Bugbot review + optional fixer (unless --no-review),
+ * then move the plan file to a sibling archived/ folder as yyyymmdd-<name>.plan.md.
  *
  * Auth: CURSOR_API_KEY (or key from Cursor.auth / .env).
  * Docs: https://cursor.com/docs/sdk/typescript
@@ -70,6 +71,7 @@ type CliArgs = {
   notify: boolean
   notifyTest: boolean
   review: boolean
+  hooks: boolean
   init: boolean
   force: boolean
   help: boolean
@@ -105,6 +107,7 @@ Options:
   --no-archive              Keep the plan file in place after all todos complete
   --no-notify               Skip finish sound, banner, and phone relay
   --no-review               Skip wrap-up Bugbot review and fixer after all todos complete
+  --no-hooks                Skip .plan-run.json onComplete command after each task
   --notify-test             Send a test desktop + phone alert and exit
   --init                    Install session-sized plan rule, workspace-integrity
                             rule + hooks, and run-plan skill into cwd
@@ -117,6 +120,7 @@ Env:
   CURSOR_RIPGREP_PATH       Optional absolute path to rg (auto-detected if unset)
   PLAN_RUN_NOTIFY=0         Same as --no-notify
   PLAN_RUN_REVIEW=0         Same as --no-review
+  PLAN_RUN_HOOKS=0          Same as --no-hooks
   PLAN_RUN_PUSH=0           Same as --no-push
   PLAN_RUN_NTFY_TOPIC       ntfy topic (install the ntfy app, subscribe to this)
   PLAN_RUN_NTFY_SERVER      ntfy server (default https://ntfy.sh)
@@ -140,6 +144,7 @@ function parseArgs(argv: string[]): CliArgs {
     notify: process.env['PLAN_RUN_NOTIFY'] !== '0',
     notifyTest: false,
     review: process.env['PLAN_RUN_REVIEW'] !== '0',
+    hooks: process.env['PLAN_RUN_HOOKS'] !== '0',
     init: false,
     force: false,
     help: false,
@@ -183,6 +188,10 @@ function parseArgs(argv: string[]): CliArgs {
     }
     if (arg === '--no-review') {
       args.review = false
+      continue
+    }
+    if (arg === '--no-hooks') {
+      args.hooks = false
       continue
     }
     if (arg === '--notify-test') {
@@ -314,6 +323,7 @@ async function main(): Promise<number> {
     commitAfterTask: cli.commitAfterTask,
     pushAfterCommit: cli.commitAfterTask && cli.pushAfterCommit,
     review: cli.review,
+    hooks: cli.hooks,
   }
 
   // Must run before any Agent.create — SDK ignore scans need an absolute rg path.

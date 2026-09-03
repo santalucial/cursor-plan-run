@@ -1,0 +1,7 @@
+{
+  "hooks": {
+    "onComplete": "npm test"
+  },
+  "timeoutSec": 300,
+  "maxAttempts": 2
+}
